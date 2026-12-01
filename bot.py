@@ -10321,6 +10321,8 @@ async def handle_update(data):
             # BUGUN208: «🔓 Bronni bekor qilish» (faqat admin lichkasi)
             if cq_data.startswith('cs:') and cq_adm:   # 4825: «⏳ Chala qoldi» — ✅ Sotildi / Yo'q / raqamsiz / bekor
                 asyncio.create_task(blok(_chala_tugma_ish, cq_chat, cq_msg.get('message_id'), cq_data))
+            if cq_data.startswith('bo:') and cq_adm:   # 4651: ochiq buyurtmalar ro'yxati — 📦 / ❌
+                asyncio.create_task(ochiq_tugma(cq_chat, cq_msg, cq_data))
             if cq_data.startswith('bron_och:') and cq_adm:
                 asyncio.create_task(bron_bekor_tugma(cq_chat, cq_data))
             # BUGUN227: buyurtma holati — «✅ To'lov keldi» / «🚚 Yo'lda» / «📦 Yetkazildi» (faqat admin lichkasi)
@@ -10529,6 +10531,9 @@ async def handle_update(data):
                 # Javob matni YO'Q — bot jimgina rasm kutadi (docx #9)
             else:
                 await start_konkurs_flow(chat_id, user)
+
+        elif text == '/ochiq' and adm:   # 4651: ochiq buyurtmalar ro'yxati — hozir
+            asyncio.create_task(blok(_ochiq_yubor, chat_id))
 
         elif text == '/konkursyuborish' and adm:
             # ADMIN: aktiv konkurs anonsi — avval lichkaga, kanalga «✅» dan keyin (3319; fonda — T1)
@@ -13285,6 +13290,213 @@ async def chek_eslatma_loop():
         except Exception as e:
             logger.error(f'chek_eslatma_loop: {type(e).__name__}')
         await asyncio.sleep(CHEK_ESLATMA_ORALIQ_S)
+
+
+# ══ 4651: ochiq qolgan buyurtmalar — har 3 kunda Owner'ga bitta ro'yxat ══
+# Owner (2026-11-26): «ko'p buyurtma yuborilgan, lekin "kutilmoqda" da qolgan, Ombor'da sotuv yozilmagan (S3CZVC — bir oy).
+# Logda turishi yetmaydi — yopilmaguncha eslatib tursin». 3 kundan eski kutilmoqda / tolandi / yolda buyurtmalar (14+ kun — 🔴, tepada)
+# har 3-kun (Toshkent kun raqami % 3 == 0, 10:00 dan keyin) bitta xabarda; har biriga «📦 Yetkazildi» / «❌ Bekor». Yopilmaguncha har
+# safar ro'yxatda qoladi. Tugmalar mijozga HECH NARSA yubormaydi:
+#   📦 → holat «yopildi» (baho so'ralmaydi) → _buyurtma_holat_yakun dagi oqim: Store sotuvYoz (xaridor, telefon, narx) → Ombor
+#        omborBuyurtmaSinx (soni kamayadi) → kanal posti. ❌ → ikkinchi bosish bilan tasdiq → holat «bekor» (mijoz bekor yo'li kabi:
+#        bron bo'shaydi, sinx → Store sotuvBekor → Ombor'ga qaytadi).
+# Pastida — Ombor'da Store'dan tashqari xaridorsiz yozilgan sotuvlar (Store AS omborXaridorsiz → Ombor xaridorsizSotuv, 30 kun).
+# Qo'lda: admin /ochiq — ro'yxat hozir. Yuborilgan kun — OCHIQ_FAYL (Render qayta yonsa shu kun ikkinchi marta ketmasin).
+OCHIQ_KUN = 3                  # shundan eski buyurtma ro'yxatga kiradi; ro'yxat har shuncha kunda
+OCHIQ_QIZIL_KUN = 14
+OCHIQ_SOAT = 10                # Toshkent — shu soatdan keyin
+OCHIQ_MAX = 30                 # bitta xabarda tugmali buyurtma
+OCHIQ_ORALIQ_S = 600
+OCHIQ_HOLAT = ('kutilmoqda', 'tolandi', 'yolda')
+OCHIQ_FAYL = os.environ.get('OCHIQ_FAYL', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'ochiq_holat.json'))
+_OCHIQ_CB_RE = re.compile(r'^bo:(y|b|bh|bq):(\d+):([A-Z0-9]{4,12})$')
+
+
+def _ochiq_kun(ts):
+    """Toshkent kun raqami (1970-01-01 dan)."""
+    return int((ts + 5 * 3600) // 86400)
+
+
+def _ochiq_royxat(hozir=None):
+    """[(kun, uid, b nusxa)] — eng eskisi boshida. Sinov va admin buyurtmalari kirmaydi."""
+    hozir = hozir if hozir is not None else time.time()
+    r = []
+    with _MIJOZ_LOCK:
+        for uid, m in list(_MIJOZ.items()):
+            if _admin_mi(uid):
+                continue
+            for b in m['buyurtma']:
+                if (b.get('holat') or 'kutilmoqda') not in OCHIQ_HOLAT or b.get('sinov') or not b.get('order'):
+                    continue
+                kun = int((hozir - float(b.get('ts') or hozir)) // 86400)
+                if kun >= OCHIQ_KUN:
+                    r.append((kun, uid, dict(b)))
+    r.sort(key=lambda x: -x[0])
+    return r
+
+
+def _ochiq_qator(kun, b):
+    usd, _, _ = _chek_summa(b)
+    ism = str(b.get('ism') or b.get('nik') or '').strip()[:18]
+    return ((('🔴 ' if kun >= OCHIQ_QIZIL_KUN else '') + f"№{html_escape(b.get('order', ''))} · {kun} kun · "
+             f"{_HOLAT_ADMIN_NOM.get(b.get('holat') or 'kutilmoqda', '')}") + (f' · {usd:g}$' if usd is not None else '')
+            + (f' · {html_escape(ism)}' if ism else ''))
+
+
+def _ochiq_tugma(uid, order):
+    return [{'text': f'📦 {order}', 'callback_data': f'bo:y:{uid}:{order}'},
+            {'text': '❌ Bekor', 'callback_data': f'bo:b:{uid}:{order}'}]
+
+
+def _ochiq_matn_klava(royxat, xaridorsiz):
+    """(matn, reply_markup | None). royxat — _ochiq_royxat; xaridorsiz — Ombor qatorlari (raqam, nomi, sana, narx, qayerda)."""
+    q = [f'📋 <b>Ochiq buyurtmalar — {len(royxat)}</b>']
+    q += [_ochiq_qator(kun, b) for kun, _, b in royxat]
+    if xaridorsiz:
+        q.append(f'\n👤 <b>Xaridor yozilmagan — {len(xaridorsiz)}</b>')
+        for x in xaridorsiz[:20]:
+            s = str(x.get('sana') or '')
+            q.append(f"№{html_escape(str(x.get('raqam') or '—'))} · {html_escape(str(x.get('nomi') or ''))[:40]} · "
+                     f"{s[8:10]}.{s[5:7]} · {float(x.get('narx') or 0):g}$ · {html_escape(str(x.get('qayerda') or '—'))}")
+        if len(xaridorsiz) > 20:
+            q.append(f'+{len(xaridorsiz) - 20}')
+    if len(royxat) > OCHIQ_MAX:
+        q.append(f'+{len(royxat) - OCHIQ_MAX} — keyingi ro\'yxatda')
+    klava = [_ochiq_tugma(uid, b['order']) for _, uid, b in royxat[:OCHIQ_MAX]]
+    return '\n'.join(q)[:4000], ({'inline_keyboard': klava} if klava else None)
+
+
+def _ochiq_xaridorsiz():
+    """Ombor'dagi xaridorsiz sotuvlar (Store AS → Ombor). Javob bo'lmasa — [] (ro'yxat baribir ketadi)."""
+    j = _kk_sheet('omborXaridorsiz', timeout=40)
+    return [x for x in ((j or {}).get('rows') or []) if isinstance(x, dict)] if (j or {}).get('ok') else []
+
+
+def _ochiq_yubor(chat_id=None, hozir=None):
+    """Ro'yxatni yuboradi. Natija — _kk_tg natijasi; bo'sh (hech narsa yo'q) — 'bosh'."""
+    royxat, xs = _ochiq_royxat(hozir), _ochiq_xaridorsiz()
+    if not royxat and not xs:
+        if chat_id:   # /ochiq — javobsiz qolmasin
+            send_msg(chat_id, "✅ Ochiq buyurtma yo'q")
+        return 'bosh'
+    matn, klava = _ochiq_matn_klava(royxat, xs)
+    p = {'chat_id': chat_id or ADMIN_ID, 'text': matn, 'parse_mode': 'HTML', 'link_preview_options': {'is_disabled': True}}
+    if klava:
+        p['reply_markup'] = klava
+    natija, _ = _kk_tg('sendMessage', p, urinish=2)
+    return natija
+
+
+def _ochiq_oxirgi():
+    try:
+        with open(OCHIQ_FAYL, encoding='utf-8') as f:
+            return int(json.load(f).get('kun') or 0)
+    except Exception:
+        return 0
+
+
+def _ochiq_eslatma_ish(hozir=None):
+    """Bir tekshiruv: bugun ro'yxat kuni, 10:00 dan keyin, tun emas, bugun hali yuborilmagan — yuboradi. True — yuborildi."""
+    hozir = hozir if hozir is not None else time.time()
+    kun = _ochiq_kun(hozir)
+    if kun % OCHIQ_KUN or int(_kk_vaqt(hozir)[11:13]) < OCHIQ_SOAT or _chek_tun(hozir) or _ochiq_oxirgi() == kun:
+        return False
+    natija = _ochiq_yubor(hozir=hozir)
+    if natija in ('yuborildi', 'noaniq', 'bosh'):   # noaniq — ketgan bo'lishi mumkin: ikki marta yuborilmasin
+        try:
+            with open(OCHIQ_FAYL, 'w', encoding='utf-8') as f:
+                json.dump({'kun': kun}, f)
+        except Exception as e:
+            logger.error(f'ochiq saqlash: {type(e).__name__}')
+    return natija == 'yuborildi'
+
+
+async def ochiq_eslatma_loop():
+    """4651: har 10 daqiqada tekshiradi — har 3 kunda ochiq buyurtmalar ro'yxati adminga."""
+    await asyncio.sleep(180)   # avval mijoz_sync_loop Sheets'dan yuklab olsin
+    while True:
+        try:
+            if await blok(_ochiq_eslatma_ish):
+                logger.info('ochiq: ro\'yxat adminga yuborildi')
+        except Exception as e:
+            logger.error(f'ochiq_eslatma_loop: {type(e).__name__}')
+        await asyncio.sleep(OCHIQ_ORALIQ_S)
+
+
+def _ochiq_bekor_qoy(uid, order):
+    """Admin ❌ (tasdiqlangan): holat «bekor» — mijoz bekor yo'li kabi (bron bo'shaydi, sinx). Mijozga xabar YO'Q.
+    Qaytaradi (kod, b nusxa): 'ok' · 'yopiq' (yopilgan / bekor) · 'topilmadi'."""
+    with _MIJOZ_LOCK:
+        b = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == order), None)
+        if not b:
+            return 'topilmadi', None
+        if (b.get('holat') or 'kutilmoqda') not in OCHIQ_HOLAT:
+            return 'yopiq', dict(b)
+        b['holat'] = 'bekor'
+        b['bekor_ts'] = b['holat_ts'] = time.time()
+        _mijoz_saqlash()
+        _mijoz_sync_belgila('b', uid, order)
+        nusxa = dict(b)
+    bosh = False
+    for x in (nusxa.get('tovar') or []):
+        n = str(x.get('num') or '')
+        br = _BRON.get(n)
+        if br and br.get('order') == order and br.get('uid') == uid:
+            _BRON.pop(n, None)
+            bosh = True
+    if bosh:
+        _bron_saqlash()
+    return 'ok', nusxa
+
+
+def _ochiq_klava_almash(klava, order, yangi):
+    """Xabar tugmalarida shu buyurtma qatorini almashtiradi (yangi — None: qator olib tashlanadi)."""
+    q = []
+    for row in (klava or {}).get('inline_keyboard') or []:
+        if any(f':{order}' == str(t.get('callback_data', ''))[-len(order) - 1:] for t in row):
+            if yangi:
+                q.append(yangi)
+        else:
+            q.append(row)
+    return {'inline_keyboard': q}
+
+
+async def ochiq_tugma(chat_id, xabar, cq_data):
+    """bo:y — 📦 yopildi · bo:b — ❌ tasdiq so'raydi · bo:bh — ❌ ha · bo:bq — ↩ qaytish. Mijozga hech narsa ketmaydi."""
+    try:
+        m = _OCHIQ_CB_RE.match(cq_data)
+        if not m:
+            return
+        amal, uid, order = m.group(1), int(m.group(2)), m.group(3)
+        mid, klava = (xabar or {}).get('message_id'), (xabar or {}).get('reply_markup')
+        yangi, matn = None, ''
+        if amal == 'b':
+            yangi = [{'text': f'❌ {order} — bekor?', 'callback_data': f'bo:bh:{uid}:{order}'},
+                     {'text': '↩', 'callback_data': f'bo:bq:{uid}:{order}'}]
+        elif amal == 'bq':
+            yangi = _ochiq_tugma(uid, order)
+        elif amal == 'y':
+            kod, b = await blok(_buyurtma_holat_qoy, uid, order, 'yopildi')
+            if kod == 'ok':
+                asyncio.create_task(_admin_xb_holat(uid, order, b))
+                await _buyurtma_holat_yakun(chat_id, uid, order, b, kod, 'yuborildi')   # Store + Ombor sotuvi, kanal posti
+                matn = f'✅ №{order} — yopildi'
+            else:
+                matn = f"ℹ️ №{order} — {_HOLAT_ADMIN_NOM.get((b or {}).get('holat'), 'topilmadi')}"
+        else:   # bh
+            kod, b = await blok(_ochiq_bekor_qoy, uid, order)
+            if kod == 'ok':
+                asyncio.create_task(_admin_xb_holat(uid, order, b))
+                matn = f'❌ №{order} — bekor'
+            else:
+                matn = f"ℹ️ №{order} — {_HOLAT_ADMIN_NOM.get((b or {}).get('holat'), 'topilmadi')}"
+        if mid:
+            await blok(_kk_tg, 'editMessageReplyMarkup', {'chat_id': chat_id, 'message_id': mid,
+                                                          'reply_markup': _ochiq_klava_almash(klava, order, yangi)}, urinish=1)
+        if matn:
+            await blok(send_msg, chat_id, html_escape(matn))
+    except Exception as e:
+        logger.error(f'ochiq_tugma: {type(e).__name__}')
 
 
 # ══ 4825: havola ochib / «Sotib olish» bosib chala qolgan — Owner'ga «⏳ Chala qoldi» ══
@@ -16156,6 +16368,7 @@ async def main():
     _fonda(eski_klaviatura_olib_tashla, ADMIN_ID, True)   # 4266: Owner chatida qolgan «📱 Raqamni ulashish» — jim olinadi
     asyncio.create_task(buyurtma_xabar_loop())   # BUGUN295: adminga yetmagan buyurtma xabarlari (sayt zaxirasi ham)
     asyncio.create_task(chek_eslatma_loop())   # BUGUN305: 1 soat chek kelmasa — adminga bitta eslatma
+    asyncio.create_task(ochiq_eslatma_loop())   # 4651: har 3 kunda ochiq buyurtmalar ro'yxati adminga
     asyncio.create_task(chala_loop())   # 4825: havola / «Sotib olish» dan keyin 1 soat buyurtma yo'q — adminga
     asyncio.create_task(sharh_loop())   # 3262: 3 kundan keyin baho so'rash, sharh — adminga
     asyncio.create_task(mijoz_kop_loop())   # 3176: /start + kanal voqealari — to'plab, fonda (BUGUN232 navbati o'rniga)
