@@ -10795,6 +10795,26 @@ async def notify_endpoint(request):
 _kk_reroll_korilgan = set()
 
 
+async def sotuv_kanal_endpoint(request):
+    """4817 (Owner 2026-12-01): Ombor saytida «Sotildi» → Store e'lonni sold / soni qildi (OmborBog.gs omborSotuvKeldi) → shu yerga:
+    kanal posti ham «sotildi» (sotuv_kanal_yangila — faqat TAHRIR, yangi post yo'q). Ilgari Ombor sotuvi Store'ga ham, kanalga ham
+    yetmasdi (№328 Ombor'da sotilgan, kanalda aktual turgan). 🔴 Faqat API_KEY (Store server) yoki admin initData. Tez 200, ish fonda."""
+    data = await _json_tana(request)
+    if data is None:
+        return web.json_response({'error': 'tana'}, status=400)
+    import hmac
+    kalit = str(data.get('key') or '')
+    admin = check_init_data(data.get('initData') or '') == ADMIN_ID or (
+        bool(API_KEY) and bool(kalit) and hmac.compare_digest(kalit.encode(), API_KEY.encode()))
+    if not admin:
+        return web.json_response({'error': 'Faqat admin'}, status=401)
+    nums = [str(n).strip() for n in (data.get('nums') or [])[:20] if str(n or '').strip().isdigit()]
+    if not nums:
+        return web.json_response({'ok': False, 'msg': 'nums'})
+    _fonda(sotuv_kanal_yangila, nums)
+    return web.json_response({'ok': True, 'nums': nums})
+
+
 async def reroll_notify_endpoint(request):
     """Reroll qilinganda: eski g'olib (A), yangi g'olib (B), kanal (C) xabarlari.
     🔴 BUGUN108: faqat admin (Telegram initData yoki API_KEY) — ilgari ochiq edi (istalgan odamga bot nomidan xabar);
@@ -15764,6 +15784,7 @@ async def main():
     app.router.add_post('/notify', notify_endpoint)
     app.router.add_post('/konkurs_started', konkurs_started_endpoint)
     app.router.add_post('/reroll_notify', reroll_notify_endpoint)
+    app.router.add_post('/sotuv_kanal', sotuv_kanal_endpoint)   # 4817: Ombor sotuvi → kanal posti «sotildi» (API_KEY)
     app.router.add_post('/publish', publish_endpoint)
     app.router.add_post('/label', label_endpoint)
     app.router.add_post('/share', share_endpoint)   # G9.1: ulashish uchun tayyor rasmli xabar
