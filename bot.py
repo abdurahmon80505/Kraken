@@ -10319,6 +10319,8 @@ async def handle_update(data):
             if cq_data.startswith(('nts:ok:', 'nts:no:')) and cq_adm:
                 asyncio.create_task(blok(nt_tugma_bosildi, cq_chat, cq_msg.get('message_id'), cq_data))
             # BUGUN208: «🔓 Bronni bekor qilish» (faqat admin lichkasi)
+            if cq_data.startswith('cs:') and cq_adm:   # 4825: «⏳ Chala qoldi» — ✅ Sotildi / Yo'q / raqamsiz / bekor
+                asyncio.create_task(blok(_chala_tugma_ish, cq_chat, cq_msg.get('message_id'), cq_data))
             if cq_data.startswith('bron_och:') and cq_adm:
                 asyncio.create_task(bron_bekor_tugma(cq_chat, cq_data))
             # BUGUN227: buyurtma holati — «✅ To'lov keldi» / «🚚 Yo'lda» / «📦 Yetkazildi» (faqat admin lichkasi)
@@ -10352,6 +10354,13 @@ async def handle_update(data):
         if not guruhdan and chat_id == ADMIN_ID and user.get('id') == ADMIN_ID and text.split(' ')[0].split('@')[0] == '/tashco':
             asyncio.create_task(blok(tashco_buyruq, chat_id, text.split()[1:2]))
             return
+
+        # 4825: «⏳ Chala qoldi» → «📞 Raqam yo'q» savoliga javob (raqam)
+        if adm and user.get('id') == ADMIN_ID and chat_id == ADMIN_ID:
+            ck = _chala_tel_javobmi(message, text)
+            if ck:
+                asyncio.create_task(blok(_chala_tel_qabul, chat_id, ck[0], ck[1], text))
+                return
 
         # 3301: «🚚 Yo'lda» bosilgan, isbot kutilmoqda — rasm-e'lon / istak javobidan OLDIN
         if adm and user.get('id') == ADMIN_ID:
@@ -11339,8 +11348,10 @@ async def bron_tekshir_endpoint(request):
         num = str(data.get('num', '') or '').strip()
         if not re.fullmatch(r'\d{1,6}', num):
             return web.json_response({'error': 'Nomer notogri'}, status=400)
-        if _nums_oqi(data, num) is None:   # BUGUN224: savat raqamlari — faqat tekshiruv (bu yerda ishlatilmaydi)
+        qolgan = _nums_oqi(data, num)   # BUGUN224: savat raqamlari
+        if qolgan is None:
             return web.json_response({'error': 'Nomer notogri'}, status=400)
+        asyncio.get_event_loop().run_in_executor(None, _chala_yoz, u, '', [num] + qolgan)   # 4825: «Sotib olish» bosdi — eslab qolinadi
         b = _bron_olish(num)
         if not b or b['uid'] == u['id']:
             return web.json_response({'bron': False})
@@ -13274,6 +13285,318 @@ async def chek_eslatma_loop():
         except Exception as e:
             logger.error(f'chek_eslatma_loop: {type(e).__name__}')
         await asyncio.sleep(CHEK_ESLATMA_ORALIQ_S)
+
+
+# ══ 4825: havola ochib / «Sotib olish» bosib chala qolgan — Owner'ga «⏳ Chala qoldi» ══
+# Owner (2026-12-01): «ulashilgan link yoki sotib olishni bosganlarni darhol eslab qolsin; qiziqib chala qolgan bo'lsa ogohlantirsin;
+# "sotildimi" bossam kontakti bilan sotuvga yozilsin; raqam yashirin bo'lsa — so'rasin; savat — kuzatilsin, xabar shart emas».
+# Allaqachon bor (tegilmadi): kirish — Store trackUser (Korishlar 'kirish' + Mijozlar oxirgi_manba), savatga qo'shish — Korishlar 'cart'.
+# Bu yerda: sayt /havola_ochildi (elon_ / guruh_ / savat_ havolasi) va /bron_tekshir («Sotib olish» bosildi) → _CHALA[uid].
+# CHALA_S (chek eslatmasi kabi — 1 soat) ichida buyurtma bo'lmasa — Owner'ga BITTA xabar (tunda — 08:00 dan keyin).
+# «✅ Sotildi» → bot buyurtmasining sotuv yo'li (sotuvYoz: Sotuvlar + e'lon sold / soni −1 + Xaridorlar + Ombor; order — «Q…», bir
+# marta) + kanal posti tahriri (sotuv_kanal_yangila); raqam yo'q — avval savol. Admin — yozilmaydi. Mijozga hech narsa ketmaydi.
+# Saqlash: xotira + CHALA_FAYL (BRON_FAYL kabi — Render qayta yonsa yo'qolishi mumkin).
+CHALA_S = CHEK_ESLATMA_S
+CHALA_QAYTA_S = 24 * 3600     # ogohlantirilgan odam qayta kirsa — 1 kundan keyin yangi davr
+CHALA_SAQLA_S = 3 * 24 * 3600
+CHALA_FAYL = os.environ.get('CHALA_FAYL', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'chala_holat.json'))
+_CHALA = {}                   # uid → {bosh, ts, ism, nik, param, nums, esl, esl_ts, mid, holat, order, tel}
+_CHALA_LOCK = threading.Lock()
+_CHALA_PARAM_RE = re.compile(r'^(elon_?(\d{1,6})|guruh_(\d{1,6})|savat_[a-z0-9]{6,12})$')
+_CHALA_CB_RE = re.compile(r'^cs:(ok|yoq|bez|bek):(\d+)$')
+_CHALA_TEL_KUT = {}           # raqam savoli xabari id → {'uid', 't'}
+_CHALA_TEL_KUT_S = 1800
+
+
+def _chala_saqla():
+    try:
+        with open(CHALA_FAYL, 'w', encoding='utf-8') as f:
+            json.dump(_CHALA, f, ensure_ascii=False)
+    except Exception as e:
+        logger.error(f'chala saqlash: {type(e).__name__}')
+
+
+def _chala_yukla():
+    try:
+        with open(CHALA_FAYL, encoding='utf-8') as f:
+            d = json.load(f)
+        with _CHALA_LOCK:
+            _CHALA.update({str(k): v for k, v in d.items() if str(k).isdigit() and isinstance(v, dict)})
+    except FileNotFoundError:
+        pass
+    except Exception as e:
+        logger.error(f'chala yuklash: {type(e).__name__}')
+
+
+def _chala_yoz(u, param='', nums=None, hozir=None):
+    """Havola ochildi / «Sotib olish» bosildi → eslab qolinadi. True — yozildi."""
+    uid = str((u or {}).get('id') or '')
+    if not uid.isdigit() or _admin_mi(uid):
+        return False
+    hozir = float(hozir if hozir is not None else time.time())
+    param = str(param or '').strip().lower()[:30]
+    m = _CHALA_PARAM_RE.match(param)
+    if not m:
+        param = ''
+    raqam = [str(n).strip() for n in (nums or []) if re.fullmatch(r'\d{1,6}', str(n).strip())][:10]
+    if m and (m.group(2) or m.group(3)):
+        raqam.insert(0, m.group(2) or m.group(3))
+    if not param and not raqam:
+        return False
+    with _CHALA_LOCK:
+        x = _CHALA.get(uid)
+        if x and x.get('esl') and hozir - float(x.get('esl_ts') or 0) < CHALA_QAYTA_S:
+            return False
+        if not x or x.get('esl'):
+            x = _CHALA[uid] = {'bosh': hozir, 'nums': [], 'param': ''}
+        x['ts'] = hozir
+        x['ism'] = str(u.get('ism') or '')[:60]
+        x['nik'] = re.sub(r'[^\w.]', '', str(u.get('username') or ''))[:40]
+        if param:
+            x['param'] = param
+        for n in raqam:
+            if n not in x['nums']:
+                x['nums'].append(n)
+        x['nums'] = x['nums'][-10:]
+        _chala_saqla()
+    return True
+
+
+def _chala_buyurtma_bormi(uid, bosh):
+    with _MIJOZ_LOCK:
+        return any(float(b.get('ts') or 0) >= float(bosh) - 60 for b in _mijoz_ol(uid)['buyurtma'])
+
+
+def _chala_tel(uid):
+    with _MIJOZ_LOCK:
+        t = _mijoz_ol(uid)['tels']
+        return next((t[k] for k in _MIJOZ_TEL_TURLAR if t.get(k)), '')
+
+
+def _chala_elon(num):
+    with _elon_cache_lock:
+        return dict(_ELON_CACHE['by_num'].get(str(num)) or {})
+
+
+def _chala_narx(num):
+    try:
+        return float(str(_chala_elon(num).get('price', '') or '').strip())
+    except Exception:
+        return None
+
+
+def _chala_matn(uid, x):
+    ism = html_escape(x.get('ism') or str(uid))
+    q = [f"⏳ <b>Chala qoldi</b>", f'👤 <a href="tg://user?id={uid}">{ism}</a>' + (f" @{html_escape(x['nik'])}" if x.get('nik') else '')]
+    tel = x.get('tel') or _chala_tel(uid)
+    if tel:
+        q.append(f"📞 {html_escape(_tel_uz(tel) or tel)}")
+    for n in x.get('nums') or []:
+        e = _chala_elon(n)
+        nom = str(e.get('nameUz') or e.get('name') or '').strip()
+        narx = str(e.get('price', '') or '').replace('.0', '')
+        q.append(f"📦 №{n}" + (f" · {html_escape(nom[:60])}" if nom else '') + (f" · ${html_escape(narx)}" if narx else ''))
+    if x.get('param', '').startswith('savat_'):
+        q.append(f"🛒 {html_escape(x['param'])}")
+    q.append(f"🕒 {_kk_vaqt(float(x.get('bosh') or time.time()))[-5:]}")
+    return '\n'.join(q)
+
+
+def _chala_klava(uid, x):
+    q = [[{'text': '✅ Sotildi', 'callback_data': f'cs:ok:{uid}'}] if x.get('nums') else [],
+         [{'text': "Yo'q", 'callback_data': f'cs:yoq:{uid}'}]]
+    return {'inline_keyboard': [q[0] + q[1], [{'text': '✍️ Yozish', 'url': f'tg://user?id={uid}'}]]}
+
+
+def _chala_ish(hozir=None):
+    """Bir tekshiruv (fon sikli). Qaytaradi — yuborilgan xabarlar soni."""
+    hozir = float(hozir if hozir is not None else time.time())
+    nomzod, ozg = [], False
+    with _CHALA_LOCK:
+        for uid, x in list(_CHALA.items()):
+            if hozir - float(x.get('ts') or 0) > CHALA_SAQLA_S:
+                _CHALA.pop(uid, None)
+                ozg = True
+            elif not x.get('esl') and hozir - float(x.get('ts') or 0) >= CHALA_S:
+                nomzod.append(uid)
+        if ozg:
+            _chala_saqla()
+    if not nomzod or _chek_tun(hozir):
+        return 0
+    yuborildi = 0
+    for uid in nomzod:
+        with _CHALA_LOCK:
+            x = _CHALA.get(uid)
+            bosh = x and not x.get('esl') and x.get('bosh')
+        if not bosh:
+            continue
+        if _chala_buyurtma_bormi(uid, bosh):   # buyurtma berdi — chala emas
+            with _CHALA_LOCK:
+                if _CHALA.get(uid) is x:
+                    _CHALA.pop(uid, None)
+                    _chala_saqla()
+            continue
+        with _CHALA_LOCK:   # band qilinadi — ikki marta ketmasin
+            if _CHALA.get(uid) is not x or x.get('esl'):
+                continue
+            x['esl'], x['esl_ts'] = 'x', hozir
+            nusxa = dict(x)
+        natija, j = _kk_tg('sendMessage', {'chat_id': ADMIN_ID, 'text': _chala_matn(uid, nusxa), 'parse_mode': 'HTML',
+                                           'reply_markup': _chala_klava(uid, nusxa),
+                                           'link_preview_options': {'is_disabled': True}}, urinish=2)
+        with _CHALA_LOCK:   # 'noaniq' — ketgan bo'lishi mumkin: qayta yuborilmaydi; aniq rad — keyingi tekshiruvda qayta
+            x['esl'] = _kk_vaqt(hozir)[-5:] if natija in ('yuborildi', 'noaniq') else ''
+            x['mid'] = ((j or {}).get('result') or {}).get('message_id')
+            _chala_saqla()
+        if x['esl']:
+            yuborildi += 1
+    return yuborildi
+
+
+async def chala_loop():
+    await asyncio.sleep(150)   # avval mijoz_sync_loop buyurtmalarni yuklab olsin
+    while True:
+        try:
+            n = await blok(_chala_ish)
+            if n:
+                logger.info(f'chala: {n} ta xabar adminga')
+        except Exception as e:
+            logger.error(f'chala_loop: {type(e).__name__}')
+        await asyncio.sleep(CHEK_ESLATMA_ORALIQ_S)
+
+
+def _chala_order():
+    return 'Q' + base64.b32encode(os.urandom(5)).decode()[:7]
+
+
+def _chala_tugma_holat(chat_id, mid, matn):
+    """Xabar tugmalari → bitta holat tugmasi (bosilsa «bajarilgan» toast — bh:-) + «✍️ Yozish»."""
+    if not mid:
+        return
+    _kk_tg('editMessageReplyMarkup', {'chat_id': chat_id, 'message_id': mid, 'reply_markup': {'inline_keyboard': [
+        [{'text': matn, 'callback_data': 'bh:-'}]]}}, urinish=1)
+
+
+def _chala_sotuv(chat_id, uid, tel):
+    """«✅ Sotildi» → sotuvYoz (bot buyurtmasi yo'li; order bo'yicha bir marta — qayta bosish xavfsiz). → 'ok' | 'takror' | 'xato'."""
+    uid = str(uid)
+    with _CHALA_LOCK:
+        x = _CHALA.get(uid)
+        if not x or not x.get('nums'):
+            return 'xato'
+        if x.get('holat') == 'sotildi':
+            return 'takror'
+        x['order'] = x.get('order') or _chala_order()
+        x['tel'] = _tel_uz(tel) or str(tel or '')
+        _chala_saqla()
+        nusxa = dict(x)
+    tovar = [{'num': n, 'soni': 1, 'narx': _chala_narx(n), 'chegirma': 0} for n in nusxa['nums']]
+    data = json.dumps({'order': nusxa['order'], 'user_id': uid, 'nik': nusxa.get('nik') or '', 'tel': nusxa['tel'],
+                       'tovar': tovar}, ensure_ascii=False)
+    r = _kk_sheet('sotuvYoz', timeout=40, data=data)
+    if not (r and r.get('ok')):   # javob kechikkan bo'lishi mumkin — 2-urinish takror yozmaydi (order + num)
+        time.sleep(3)
+        r = _kk_sheet('sotuvYoz', timeout=60, data=data)
+    if not (r and r.get('ok')):
+        _kk_tg('sendMessage', {'chat_id': chat_id, 'text': f"⚠️ Store'ga yozilmadi — «✅ Sotildi» ni qayta bosing",
+                               **({'reply_parameters': {'message_id': nusxa['mid'], 'allow_sending_without_reply': True}}
+                                  if nusxa.get('mid') else {})}, urinish=2)
+        return 'xato'
+    with _CHALA_LOCK:
+        x['holat'] = 'sotildi'
+        _chala_saqla()
+    _fonda(sotuv_kanal_yangila, nusxa['nums'])
+    _chala_tugma_holat(chat_id, nusxa.get('mid'), '✅ Sotildi · ' + ', '.join('№' + n for n in nusxa['nums']))
+    return 'ok'
+
+
+def _chala_tugma_ish(chat_id, message_id, cq_data):
+    """cs:ok|yoq|bez|bek:<uid>. → natija kodi (sinov uchun)."""
+    m = _CHALA_CB_RE.match(cq_data or '')
+    if not m:
+        return 'yoq_tugma'
+    amal, uid = m.group(1), m.group(2)
+    with _CHALA_LOCK:
+        x = _CHALA.get(uid)
+        x = dict(x) if x else None
+    if amal in ('bez', 'bek'):   # raqam savoli tagidagi tugmalar
+        _CHALA_TEL_KUT.pop(message_id, None)
+        _chala_tugma_holat(chat_id, message_id, '📵 Raqamsiz' if amal == 'bez' else '↩️ Bekor')
+        return _chala_sotuv(chat_id, uid, '') if amal == 'bez' else 'bekor'
+    if not x or x.get('holat'):
+        _chala_tugma_holat(chat_id, message_id, '✅ Sotildi' if x and x.get('holat') == 'sotildi' else "✖️ Yo'q")
+        return 'eski'
+    if amal == 'yoq':
+        with _CHALA_LOCK:
+            if uid in _CHALA:
+                _CHALA[uid]['holat'] = 'yoq'
+                _chala_saqla()
+        _chala_tugma_holat(chat_id, message_id, "✖️ Yo'q")
+        return 'yoq'
+    tel = x.get('tel') or _chala_tel(uid)
+    if tel:
+        return _chala_sotuv(chat_id, uid, tel)
+    natija, j = _kk_tg('sendMessage', {
+        'chat_id': chat_id, 'text': "📞 Raqam yo'q — raqamni yozasizmi yoki raqamsiz kiritaymi?",
+        'reply_parameters': {'message_id': message_id, 'allow_sending_without_reply': True},
+        'reply_markup': {'inline_keyboard': [[{'text': '📵 Raqamsiz kiritish', 'callback_data': f'cs:bez:{uid}'},
+                                              {'text': '↩️ Bekor', 'callback_data': f'cs:bek:{uid}'}]]}}, urinish=2)
+    sid = ((j or {}).get('result') or {}).get('message_id')
+    if natija != 'yuborildi' or not sid:
+        return 'xato'
+    hozir = time.time()
+    for k, v in list(_CHALA_TEL_KUT.items()):
+        if hozir - v['t'] > _CHALA_TEL_KUT_S:
+            _CHALA_TEL_KUT.pop(k, None)
+    _CHALA_TEL_KUT[sid] = {'uid': uid, 't': hozir}
+    return 'savol'
+
+
+def _chala_tel_javobmi(message, text):
+    """Admin xabari raqam savoliga javobmi: savolga reply, yoki reply'siz — yagona ochiq savol va matn raqam. → (savol id, k) | None."""
+    if not text or text.startswith('/'):
+        return None
+    hozir = time.time()
+    r = message.get('reply_to_message')
+    if r:
+        sid = r.get('message_id')
+        k = _CHALA_TEL_KUT.get(sid)
+        if not k and _bot_xabarimi(r):   # bot qayta yongan — savol tugmasidan
+            m = next((_CHALA_CB_RE.match(str(t.get('callback_data') or '')) for q in
+                      ((r.get('reply_markup') or {}).get('inline_keyboard') or []) for t in q or []
+                      if _CHALA_CB_RE.match(str(t.get('callback_data') or '')) and str(t.get('callback_data')).startswith('cs:bez:')), None)
+            k = {'uid': m.group(2), 't': hozir} if m else None
+        return (sid, k) if k else None
+    ochiq = [(s, k) for s, k in _CHALA_TEL_KUT.items() if hozir - k['t'] <= _CHALA_TEL_KUT_S]
+    return ochiq[0] if len(ochiq) == 1 and _tel_uz(text) else None
+
+
+def _chala_tel_qabul(chat_id, sid, k, text):
+    tel = _tel_uz(text)
+    if not tel:
+        _kk_tg('sendMessage', {'chat_id': chat_id, 'text': "❌ Raqam noto'g'ri",
+                               'reply_parameters': {'message_id': sid, 'allow_sending_without_reply': True}}, urinish=1)
+        return 'notogri'
+    _CHALA_TEL_KUT.pop(sid, None)
+    _chala_tugma_holat(chat_id, sid, '📞 ' + tel)
+    return _chala_sotuv(chat_id, k['uid'], tel)
+
+
+async def havola_ochildi_endpoint(request):
+    """4825: sayt — elon_ / guruh_ / savat_ havolasi bilan ochildi (savat — raqamlari kelgach yana). Javob darhol; yozish — fonda."""
+    try:
+        data = await request.json()
+        u = _init_data_user(data.get('initData', ''))
+        if not u:
+            return web.json_response({'error': 'Imzo notogri'}, status=401)
+        xom = data.get('nums') or []
+        if not isinstance(xom, list) or len(xom) > 10:
+            return web.json_response({'error': 'nums'}, status=400)
+        asyncio.get_event_loop().run_in_executor(None, _chala_yoz, u, str(data.get('param') or ''), xom)
+        return web.json_response({'ok': True})
+    except Exception as e:
+        logger.error(f'havola_ochildi: {type(e).__name__}')
+        return web.json_response({'error': 'xato'}, status=500)
 
 
 # ══ BUGUN295: buyurtma yo'qolmasin ══
@@ -15776,6 +16099,7 @@ async def main():
     # 3322: blok() sukut ipxonasi (CPU×5, Render'da ~10) — 500 kishi birdan kirsa Telegram / Sheets so'rovlari navbatda qolardi
     asyncio.get_running_loop().set_default_executor(concurrent.futures.ThreadPoolExecutor(max_workers=64))
     _bron_yuklash()   # BUGUN208
+    _chala_yukla()   # 4825
     _mijoz_yuklash()  # BUGUN225
     _kk_navbat_yuklash()   # 3322
     app = web.Application(middlewares=[cors_middleware], client_max_size=60 * 1024 * 1024)   # 3386: chek fayli — Telegram chegarasi (50 MB) + forma
@@ -15788,6 +16112,7 @@ async def main():
     app.router.add_post('/publish', publish_endpoint)
     app.router.add_post('/label', label_endpoint)
     app.router.add_post('/share', share_endpoint)   # G9.1: ulashish uchun tayyor rasmli xabar
+    app.router.add_post('/havola_ochildi', havola_ochildi_endpoint)   # 4825: elon_ / guruh_ / savat_ havolasi ochildi
     app.router.add_post('/bron_tekshir', bron_tekshir_endpoint)   # BUGUN208: «Sotib olish» — e'lon bronmi (faqat true/false)
     app.router.add_post('/buyurtma', buyurtma_endpoint)
     app.router.add_post('/mijoz_holat', mijoz_holat_endpoint)   # BUGUN225: profil — raqamlar (BUGUN271: to'liq, faqat egasiga) + Buyurtmalarim
@@ -15831,6 +16156,7 @@ async def main():
     _fonda(eski_klaviatura_olib_tashla, ADMIN_ID, True)   # 4266: Owner chatida qolgan «📱 Raqamni ulashish» — jim olinadi
     asyncio.create_task(buyurtma_xabar_loop())   # BUGUN295: adminga yetmagan buyurtma xabarlari (sayt zaxirasi ham)
     asyncio.create_task(chek_eslatma_loop())   # BUGUN305: 1 soat chek kelmasa — adminga bitta eslatma
+    asyncio.create_task(chala_loop())   # 4825: havola / «Sotib olish» dan keyin 1 soat buyurtma yo'q — adminga
     asyncio.create_task(sharh_loop())   # 3262: 3 kundan keyin baho so'rash, sharh — adminga
     asyncio.create_task(mijoz_kop_loop())   # 3176: /start + kanal voqealari — to'plab, fonda (BUGUN232 navbati o'rniga)
     asyncio.create_task(savat_eslatma_loop())   # 3184: savatda qolgan tovar — eslatma (SAVAT_ESLATMA, sukut quruq)
