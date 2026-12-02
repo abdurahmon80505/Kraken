@@ -10502,8 +10502,15 @@ async def handle_update(data):
             # BUGUN173: yangi botga /start → Mijozlar.yangi_bot (fonda; 7:30 konkurs e'lonidan chetda qoladi)
             # 3176: + manba — /start parametri (konkurs posti, e'lon…); chek_<raqam> — buyurtma raqami, manba emas
             if message.get('chat', {}).get('type') == 'private':
-                asyncio.create_task(mijoz_bot_qayd(user, 'yangi', manba='' if deep.startswith('chek_') else deep))
-            if deep.startswith('chek_') and message.get('chat', {}).get('type') == 'private' and user.get('id'):
+                asyncio.create_task(mijoz_bot_qayd(user, 'yangi', manba='' if deep.startswith('chek_') else
+                                                   'kirish' if deep.startswith('kirish_') else deep))
+            if deep.startswith('kirish_') and message.get('chat', {}).get('type') == 'private' and user.get('id'):
+                # 4841: brauzerdagi saytda «Telegram orqali kirish» → kod shu akkauntga bog'lanadi, sayt /veb_kirish dan oladi
+                ok = veb_kirish_bogla(deep[7:], user)
+                ru = _chek_tel_til(user) == 'ru'
+                await blok(send_msg, chat_id, ('✅ Вы вошли — вернитесь на сайт' if ru else '✅ Kirdingiz — saytga qayting') if ok else
+                           ('⌛ Ссылка устарела — нажмите «Войти» на сайте ещё раз' if ru else "⌛ Havola eskirgan — saytda «Kirish» ni qayta bosing"))
+            elif deep.startswith('chek_') and message.get('chat', {}).get('type') == 'private' and user.get('id'):
                 # BUGUN296: saytdagi «🧾 To'landim — chek yuborish» → ?start=chek_<buyurtma raqami> (konkurs / hub chiqmaydi)
                 asyncio.create_task(chek_boshla(user['id'], user, deep[5:].upper()))
             elif deep in ('konkurs', 'konkurs_y'):
@@ -15973,6 +15980,52 @@ async def admin_buyurtma_tahrir_endpoint(request):
         return web.json_response({'error': 'xato'}, status=500)
 
 
+# 4841: saytga brauzerda (Chrome, Yandex…) Telegram orqali kirish. Sayt tasodifiy kod yasaydi → t.me/<bot>?start=kirish_<kod> →
+# mijoz Start bosadi → kod shu akkauntga bog'lanadi (xotirada, 10 daqiqa) → sayt /veb_kirish {kod} bilan BIR MARTA oladi.
+# Kod — 32 belgi (128 bit), uni faqat o'sha brauzer biladi. Javobda faqat id, ism, username — sayt ko'rinish uchun ishlatadi
+# (admin huquqi bermaydi). Bot qayta ishga tushsa kutilayotgan kodlar yo'qoladi — mijoz «Kirish» ni qayta bosadi.
+VEB_KIRISH_S = 600
+_veb_kirish = {}
+_veb_kirish_lock = threading.Lock()
+_VEB_KOD_RE = re.compile(r'^[0-9a-f]{32}$')
+
+
+def veb_kirish_bogla(kod, user):
+    kod = str(kod or '').strip().lower()
+    if not _VEB_KOD_RE.match(kod) or not (user or {}).get('id'):
+        return False
+    ism = ' '.join(x for x in (user.get('first_name') or '', user.get('last_name') or '') if x).strip()
+    hozir = time.time()
+    with _veb_kirish_lock:
+        for k in [k for k, v in _veb_kirish.items() if hozir - v['vaqt'] > VEB_KIRISH_S]:
+            _veb_kirish.pop(k, None)
+        if len(_veb_kirish) > 5000:
+            return False
+        _veb_kirish[kod] = {'vaqt': hozir, 'user': {'id': str(user['id']), 'ism': ism[:64],
+                                                    'username': str(user.get('username') or '')[:64]}}
+    return True
+
+
+def veb_kirish_ol(kod):
+    kod = str(kod or '').strip().lower()
+    if not _VEB_KOD_RE.match(kod):
+        return None
+    with _veb_kirish_lock:
+        v = _veb_kirish.pop(kod, None)
+    return v['user'] if v and time.time() - v['vaqt'] <= VEB_KIRISH_S else None
+
+
+async def veb_kirish_endpoint(request):
+    """4841: brauzerdagi sayt — kod bog'landimi? Ha: {ok, user:{id, ism, username}} (bir marta); yo'q: {ok: false}."""
+    try:
+        data = await request.json()
+        u = veb_kirish_ol((data or {}).get('kod'))
+        return web.json_response({'ok': True, 'user': u} if u else {'ok': False})
+    except Exception as e:
+        logger.error(f'veb_kirish_endpoint: {type(e).__name__}')
+        return web.json_response({'ok': False})
+
+
 async def kirish_holat_endpoint(request):
     """BUGUN224: sayt (bot ichida ochilganda) — shu Telegram akkaunt aktiv konkursda raqam yuborib qatnashganmi.
     Ha bo'lsa sayt profilni «kirgan» qiladi (qayta «Kirish» so'ralmaydi). Javobda raqam YO'Q — faqat {kirgan: bool}.
@@ -16339,6 +16392,7 @@ async def main():
     app.router.add_post('/admin_buyurtmalar', admin_buyurtmalar_endpoint)   # 3288: admin — buyurtmalar ro'yxati
     app.router.add_post('/admin_buyurtma', admin_buyurtma_endpoint)   # 3288: admin — isbot · qabul · yopish
     app.router.add_post('/admin_buyurtma_tahrir', admin_buyurtma_tahrir_endpoint)   # 3306: admin — tarkib / dona / narx
+    app.router.add_post('/veb_kirish', veb_kirish_endpoint)       # 4841: brauzerda Telegram orqali kirish
     app.router.add_post('/kirish_holat', kirish_holat_endpoint)   # BUGUN224: konkurs qatnashchisi — saytda avto-kirish   # BUGUN171: «Sotib olish» — adminga darhol xabar
     app.router.add_post('/konkurs/captcha', konkurs_captcha_endpoint)   # BUGUN125: Mini App tekshiruvi
     app.router.add_post('/konkurs/qatnash', konkurs_qatnash_endpoint)
