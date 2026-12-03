@@ -13299,7 +13299,7 @@ async def chek_eslatma_loop():
         await asyncio.sleep(CHEK_ESLATMA_ORALIQ_S)
 
 
-# ══ 4651: ochiq qolgan buyurtmalar — har 3 kunda Owner'ga bitta ro'yxat ══
+# ══ 4651: ochiq qolgan buyurtmalar — haftada 2 marta (4845: dushanba, payshanba) Owner'ga bitta ro'yxat ══
 # Owner (2026-11-26): «ko'p buyurtma yuborilgan, lekin "kutilmoqda" da qolgan, Ombor'da sotuv yozilmagan (S3CZVC — bir oy).
 # Logda turishi yetmaydi — yopilmaguncha eslatib tursin». 3 kundan eski kutilmoqda / tolandi / yolda buyurtmalar (14+ kun — 🔴, tepada)
 # har 3-kun (Toshkent kun raqami % 3 == 0, 10:00 dan keyin) bitta xabarda; har biriga «📦 Yetkazildi» / «❌ Bekor». Yopilmaguncha har
@@ -13309,7 +13309,8 @@ async def chek_eslatma_loop():
 #        bron bo'shaydi, sinx → Store sotuvBekor → Ombor'ga qaytadi).
 # Pastida — Ombor'da Store'dan tashqari xaridorsiz yozilgan sotuvlar (Store AS omborXaridorsiz → Ombor xaridorsizSotuv, 30 kun).
 # Qo'lda: admin /ochiq — ro'yxat hozir. Yuborilgan kun — OCHIQ_FAYL (Render qayta yonsa shu kun ikkinchi marta ketmasin).
-OCHIQ_KUN = 3                  # shundan eski buyurtma ro'yxatga kiradi; ro'yxat har shuncha kunda
+OCHIQ_KUN = 3                  # shundan eski buyurtma ro'yxatga kiradi
+OCHIQ_HAFTA = (0, 3)           # 4845: ro'yxat kunlari — dushanba, payshanba (Owner 2026-12-03: «bir haftada ikki marta eslatib tursin»)
 OCHIQ_QIZIL_KUN = 14
 OCHIQ_SOAT = 10                # Toshkent — shu soatdan keyin
 OCHIQ_MAX = 30                 # bitta xabarda tugmali buyurtma
@@ -13406,7 +13407,7 @@ def _ochiq_eslatma_ish(hozir=None):
     """Bir tekshiruv: bugun ro'yxat kuni, 10:00 dan keyin, tun emas, bugun hali yuborilmagan — yuboradi. True — yuborildi."""
     hozir = hozir if hozir is not None else time.time()
     kun = _ochiq_kun(hozir)
-    if kun % OCHIQ_KUN or int(_kk_vaqt(hozir)[11:13]) < OCHIQ_SOAT or _chek_tun(hozir) or _ochiq_oxirgi() == kun:
+    if (kun + 3) % 7 not in OCHIQ_HAFTA or int(_kk_vaqt(hozir)[11:13]) < OCHIQ_SOAT or _chek_tun(hozir) or _ochiq_oxirgi() == kun:
         return False
     natija = _ochiq_yubor(hozir=hozir)
     if natija in ('yuborildi', 'noaniq', 'bosh'):   # noaniq — ketgan bo'lishi mumkin: ikki marta yuborilmasin
@@ -13419,7 +13420,7 @@ def _ochiq_eslatma_ish(hozir=None):
 
 
 async def ochiq_eslatma_loop():
-    """4651: har 10 daqiqada tekshiradi — har 3 kunda ochiq buyurtmalar ro'yxati adminga."""
+    """4651: har 10 daqiqada tekshiradi — dushanba / payshanba (4845) ochiq buyurtmalar ro'yxati adminga."""
     await asyncio.sleep(180)   # avval mijoz_sync_loop Sheets'dan yuklab olsin
     while True:
         try:
@@ -16422,7 +16423,7 @@ async def main():
     _fonda(eski_klaviatura_olib_tashla, ADMIN_ID, True)   # 4266: Owner chatida qolgan «📱 Raqamni ulashish» — jim olinadi
     asyncio.create_task(buyurtma_xabar_loop())   # BUGUN295: adminga yetmagan buyurtma xabarlari (sayt zaxirasi ham)
     asyncio.create_task(chek_eslatma_loop())   # BUGUN305: 1 soat chek kelmasa — adminga bitta eslatma
-    asyncio.create_task(ochiq_eslatma_loop())   # 4651: har 3 kunda ochiq buyurtmalar ro'yxati adminga
+    asyncio.create_task(ochiq_eslatma_loop())   # 4651 / 4845: dushanba, payshanba — ochiq buyurtmalar ro'yxati adminga
     asyncio.create_task(chala_loop())   # 4825: havola / «Sotib olish» dan keyin 1 soat buyurtma yo'q — adminga
     asyncio.create_task(sharh_loop())   # 3262: 3 kundan keyin baho so'rash, sharh — adminga
     asyncio.create_task(mijoz_kop_loop())   # 3176: /start + kanal voqealari — to'plab, fonda (BUGUN232 navbati o'rniga)
