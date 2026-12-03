@@ -23,7 +23,7 @@ bot._buyurtma_mijozga = lambda *a: (_ for _ in ()).throw(AssertionError('mijozga
 bot.OCHIQ_FAYL = os.path.join(tempfile.mkdtemp(), 'ochiq.json')
 
 H = 1795000000 - 1795000000 % 86400 + 7 * 3600   # Toshkent 12:00
-while bot._ochiq_kun(H) % 3:
+while (bot._ochiq_kun(H) + 3) % 7 != 0:   # 4845: dushanba
     H += 86400
 D = 86400
 bot._MIJOZ.clear()
@@ -47,6 +47,7 @@ async def sinov():
     assert not bot._ochiq_eslatma_ish(H + D) and not bot._ochiq_eslatma_ish(H - 3 * 3600) and not tg
     assert bot._ochiq_eslatma_ish(H) and len(tg) == 1
     assert not bot._ochiq_eslatma_ish(H + 3600) and len(tg) == 1                # shu kun ikkinchi marta — yo'q
+    assert not bot._ochiq_eslatma_ish(H + 2 * D) and len(tg) == 1               # 4845: chorshanba — yo'q
     usul, p = tg[0]
     assert usul == 'sendMessage' and p['chat_id'] == bot.ADMIN_ID
     t = p['text']
