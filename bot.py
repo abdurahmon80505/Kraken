@@ -4225,6 +4225,16 @@ def kanal_sinov_post(num, yonalish=None):
     return kanal_rich_yubor(num, elon, models, kanal_tanla('sinov'), yonalish=post_yonalish(elon, models, tanlangan=yonalish))
 
 
+def kanal_kor_html(num, yonalish=None):
+    """4809: Proverka «Kanal» varag'i — kanal posti HTML'i (premium emojisiz, suv belgisisiz), yuborilmaydi. (html, xato)."""
+    elon, models = elon_cache_get(num)
+    if not elon:
+        return None, "e'lon topilmadi"
+    if 'olx' in elon_yonalishlar(elon, models):
+        return None, "OLX e'loni kanalga chiqmaydi"
+    return build_rich_html(elon, models, premium=False, yonalish=post_yonalish(elon, models, tanlangan=yonalish)), ''
+
+
 def kanal_sinov_toplam(nums):
     """kanal_toplam'ning test nusxasi: kanalda posti borlari ham olinadi (sinash uchun), id yozilmaydi.
     (mid, xato, yuborilgan nomerlar, [{'num', 'sabab'}])."""
@@ -16150,11 +16160,17 @@ async def kanal_post_endpoint(request):
             return web.json_response({'error': 'Nomer notogri'}, status=400)
         amal = str(data.get('amal', 'post'))
         yon = str(data.get('yonalish', '') or '')[:20]   # ALOQA: sayt yuborgan bo'lim (bo'lmasa — e'lonning yo'nalishi)
+        if data.get('kor') is True:   # 4809: Proverka «Kanal» varag'i — post HTML'i, hech qayerga yuborilmaydi
+            html, xato = await blok(kanal_kor_html, num, yon)
+            return web.json_response({'ok': bool(html), 'html': html or '', 'error': xato})
         if data.get('test') is True:   # 3346: «🧪 Test kanal» — test kanalga, id yozilmaydi, asl post o'chmaydi («yana» ham)
             mid, xato = await blok(kanal_sinov_post, num, yon)
             if not mid:
                 return web.json_response({'ok': False, 'error': xato, 'test': True})
             kanal = kanal_tanla('sinov')
+            izoh = str(data.get('izoh', '') or '').strip()[:300]   # 4809: test postining tagida — qaysi ish, nimani tekshirish
+            if izoh:
+                await blok(send_msg, kanal, '🧪 ' + html_escape(izoh))
             await blok(send_msg, admin_joy('post'), f"🧪 №{num} TEST kanalga (saytdan, id {mid}) — {kanal}")
             return web.json_response({'ok': True, 'mid': mid, 'kanal': kanal, 'test': True})
         if amal == 'yana':
