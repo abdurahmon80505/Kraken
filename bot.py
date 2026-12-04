@@ -11324,6 +11324,82 @@ def _init_data_user(init_data):
             'username': u.get('username') or ''}
 
 
+# 4429: saytga ODDIY BRAUZERDA Telegram Login Widget orqali kirish («Sotib olish» → Telegram oynasi, request_access=write).
+# Widget imzosi: secret = SHA256(bot_token); matn — hash dan boshqa maydonlar k=v, tartiblangan, \n bilan; HMAC-SHA256.
+# (initData dan farqi — kalit «WebAppData» emas.) Kirgach sayt 'tok' oladi: «id.vaqt.username.imzo» (kalit — BOT_TOKEN dan,
+# 30 kun) — keyingi /buyurtma, /bron_tekshir va Apps Script zaxirasi initData o'rniga shu bilan mijozni taniydi.
+VEB_TOK_S = 30 * 86400
+_VEB_TOK_RE = re.compile(r'^(\d{1,15})\.(\d{9,11})\.([A-Za-z0-9_]{0,40})\.([0-9a-f]{64})$')
+
+
+def check_login_widget(d, max_age=86400):
+    """Login Widget ma'lumoti imzosi to'g'rimi. Ha — {'id','ism','username'}; yo'q — None."""
+    try:
+        if not isinstance(d, dict):
+            return None
+        got = {str(k): str(v) for k, v in d.items() if v is not None and k in
+               ('id', 'first_name', 'last_name', 'username', 'photo_url', 'auth_date', 'hash')}
+        h = got.pop('hash', '')
+        if not h or not got.get('id', '').isdigit():
+            return None
+        check = '\n'.join(f'{k}={v}' for k, v in sorted(got.items()))
+        imzo_ok = False
+        for tok in (BOT_TOKEN, ESKI_BOT_TOKEN):
+            if not tok:
+                continue
+            calc = hmac.new(hashlib.sha256(tok.encode()).digest(), check.encode(), hashlib.sha256).hexdigest()
+            if hmac.compare_digest(calc, h):
+                imzo_ok = True
+                break
+        if not imzo_ok or time.time() - int(got.get('auth_date', 0) or 0) > max_age:
+            return None
+        ism = ' '.join(x for x in (got.get('first_name', ''), got.get('last_name', '')) if x).strip()
+        return {'id': got['id'], 'ism': ism[:64], 'username': re.sub(r'[^A-Za-z0-9_]', '', got.get('username', ''))[:40]}
+    except Exception as e:
+        logger.error(f'check_login_widget: {type(e).__name__}')
+        return None
+
+
+def _veb_tok_kalit():
+    return hmac.new(b'VebTok4429', BOT_TOKEN.encode(), hashlib.sha256).digest()
+
+
+def veb_tok_yasa(uid, username=''):
+    if not BOT_TOKEN or not str(uid).isdigit():
+        return ''
+    asos = f"{uid}.{int(time.time())}.{re.sub(r'[^A-Za-z0-9_]', '', str(username or ''))[:40]}"
+    return asos + '.' + hmac.new(_veb_tok_kalit(), asos.encode(), hashlib.sha256).hexdigest()
+
+
+def veb_tok_tekshir(tok):
+    """'tok' to'g'ri va eskirmagan bo'lsa — {'id': int, 'ism': '', 'username'}; aks holda None."""
+    m = _VEB_TOK_RE.match(str(tok or ''))
+    if not m or not BOT_TOKEN:
+        return None
+    asos = '.'.join(m.groups()[:3])
+    if not hmac.compare_digest(hmac.new(_veb_tok_kalit(), asos.encode(), hashlib.sha256).hexdigest(), m.group(4)):
+        return None
+    if not (0 <= time.time() - int(m.group(2)) <= VEB_TOK_S):
+        return None
+    return {'id': int(m.group(1)), 'ism': '', 'username': m.group(3)}
+
+
+def sorov_user(data):
+    """So'rov kimdan: Mini App initData (bo'lsa) yoki brauzer vebTok (4429). {'id','ism','username'} yoki None."""
+    data = data or {}
+    if data.get('initData'):
+        return _init_data_user(data.get('initData', ''))
+    u = veb_tok_tekshir(data.get('vebTok'))
+    if u:
+        u['ism'] = str(u['id'])
+    return u
+
+
+def sorov_uid(data):
+    u = sorov_user(data)
+    return u['id'] if u else None
+
+
 def _bron_mijoz_matn(u):
     """Admin aloqaga chiqishi uchun: ism, @username yoki profil havolasi."""
     if u.get('username'):
@@ -11364,7 +11440,7 @@ async def bron_tekshir_endpoint(request):
     Bron bo'lsa admin 2-mijoz ma'lumoti bilan xabar oladi. Imzosiz / xato — xato qaytadi (sayt oynani baribir ochadi)."""
     try:
         data = await request.json()
-        u = _init_data_user(data.get('initData', ''))
+        u = sorov_user(data)   # 4429: brauzerda — vebTok
         if not u:
             return web.json_response({'error': 'Imzo notogri'}, status=401)
         num = str(data.get('num', '') or '').strip()
@@ -14221,7 +14297,7 @@ async def buyurtma_endpoint(request):
     """
     try:
         data = await request.json()
-        uid = check_init_data(data.get('initData', ''))
+        uid = sorov_uid(data)   # 4429: Mini App — initData; oddiy brauzer — Telegram login 'vebTok'
         if not uid:
             return web.json_response({'error': 'Imzo notogri'}, status=401)
         # 3394 / 3490: ADMIN sinov xaridi — imzodan olingan ID bo'yicha (brauzer belgisi emas). Faqat adminga «🧪 SINOV» xabari;
@@ -14409,7 +14485,7 @@ async def buyurtma_endpoint(request):
                 _bron_qoy(bn, uid, order)
             else:
                 ikkinchi = {'id': uid, 'ism': ism,
-                            'username': (_init_data_user(data.get('initData', '')) or {}).get('username', '')}
+                            'username': (sorov_user(data) or {}).get('username', '')}
                 loop.run_in_executor(None, _bron_ogoh_yubor, bn, ikkinchi, f"buyurtma berdi (№{order})")
         return web.json_response({'ok': True, 'xabar': yetdi, 'ck': _chek_imzo(order), **({'sinov': True} if sinov else {})})   # 3397: to'lov sahifasi kaliti
     except Exception as e:
@@ -16067,9 +16143,56 @@ async def veb_kirish_endpoint(request):
     try:
         data = await request.json()
         u = veb_kirish_ol((data or {}).get('kod'))
-        return web.json_response({'ok': True, 'user': u} if u else {'ok': False})
+        # 4429: 'tok' — keyingi buyurtma shu akkauntga bog'lanadi (initData o'rniga)
+        return web.json_response({'ok': True, 'user': u, 'tok': veb_tok_yasa(u['id'], u.get('username'))} if u else {'ok': False})
     except Exception as e:
         logger.error(f'veb_kirish_endpoint: {type(e).__name__}')
+        return web.json_response({'ok': False})
+
+
+async def tg_login_endpoint(request):
+    """4429: brauzerdagi sayt — Telegram Login Widget javobi {id, first_name, …, auth_date, hash}. Imzo to'g'ri —
+    {ok, user:{id, ism, username}, tok}; aks holda {ok: false}. Admin huquqi bermaydi (sinov — _admin_mi bilan)."""
+    try:
+        data = await request.json()
+        u = check_login_widget((data or {}).get('tg'))
+        if not u:
+            return web.json_response({'ok': False})
+        return web.json_response({'ok': True, 'user': u, 'tok': veb_tok_yasa(u['id'], u['username'])})
+    except Exception as e:
+        logger.error(f'tg_login_endpoint: {type(e).__name__}')
+        return web.json_response({'ok': False})
+
+
+# 4429: Login Widget faqat BotFather /setdomain qilingan domenda ishlaydi. Sayt «Sotib olish» bosilishidan OLDIN shu yerdan
+# so'raydi: domen tayyor bo'lsa — {ok, bot_id} (oyna bir bosishda ochiladi), bo'lmasa — {ok: false} (eski 4841 deep-link).
+# Natija 10 daqiqa xotirada — /setdomain qilingach o'zi yoqiladi, deploy kerak emas.
+_TG_LOGIN_HOLAT = {'vaqt': 0, 'ok': False}
+_TG_LOGIN_ORIGIN = 'https://nuqtatech.uz'
+
+
+def _tg_login_holat_ol():
+    hozir = time.time()
+    if hozir - _TG_LOGIN_HOLAT['vaqt'] < 600:
+        return _TG_LOGIN_HOLAT['ok']
+    ok = False
+    try:
+        r = req.get(f'https://oauth.telegram.org/embed/{BOT_USERNAME}',
+                    params={'origin': _TG_LOGIN_ORIGIN, 'size': 'large', 'request_access': 'write'}, timeout=8)
+        t = r.text or ''   # domen yo'q — faqat «Bot domain invalid» matni; bor — to'liq HTML sahifa
+        ok = r.status_code == 200 and len(t) > 100 and 'domain invalid' not in t and 'username invalid' not in t
+    except Exception as e:
+        logger.error(f'tg_login_holat: {type(e).__name__}')
+    _TG_LOGIN_HOLAT.update(vaqt=hozir, ok=ok)
+    return ok
+
+
+async def tg_login_holat_endpoint(request):
+    try:
+        ok = await blok(_tg_login_holat_ol) and bool(BOT_TOKEN) and bool(BOT_USERNAME)
+        return web.json_response({'ok': True, 'bot_id': int(BOT_TOKEN.split(':')[0])} if ok else {'ok': False})
+    except Exception as e:
+        logger.error(f'tg_login_holat_endpoint: {type(e).__name__}')
         return web.json_response({'ok': False})
 
 
@@ -16446,6 +16569,8 @@ async def main():
     app.router.add_post('/admin_buyurtma', admin_buyurtma_endpoint)   # 3288: admin — isbot · qabul · yopish
     app.router.add_post('/admin_buyurtma_tahrir', admin_buyurtma_tahrir_endpoint)   # 3306: admin — tarkib / dona / narx
     app.router.add_post('/veb_kirish', veb_kirish_endpoint)       # 4841: brauzerda Telegram orqali kirish
+    app.router.add_post('/tg_login', tg_login_endpoint)           # 4429: brauzerda Telegram Login Widget (imzo → tok)
+    app.router.add_get('/tg_login_holat', tg_login_holat_endpoint)   # 4429: domen tayyormi (BotFather /setdomain)
     app.router.add_post('/kirish_holat', kirish_holat_endpoint)   # BUGUN224: konkurs qatnashchisi — saytda avto-kirish   # BUGUN171: «Sotib olish» — adminga darhol xabar
     app.router.add_post('/konkurs/captcha', konkurs_captcha_endpoint)   # BUGUN125: Mini App tekshiruvi
     app.router.add_post('/konkurs/qatnash', konkurs_qatnash_endpoint)
