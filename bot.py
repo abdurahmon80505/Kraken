@@ -165,12 +165,13 @@ GURUH_MAVZULAR = [('post', 'Postlar'), ('olx', 'OLX'), ('stat', 'Statistika'),
                   ('ai', 'AI yordamchi'),
                   # BUGUN252 §4 (2026-10-18): rasm ombori — e'lon OCHILMAYDI: rasm ImageKit /rasmlar ga, Store «Rasmlar»
                   # varag'iga; izohda e'lon raqami («213») — o'sha e'longa qo'shiladi. Saytda «🖼 Rasmlardan tanlash».
-                  ('rasmlar', 'Rasmlar')]
+                  ('rasmlar', 'Rasmlar'), ('diler', 'Dilerlar')]   # 4843.3: «🤝 Dilerlar» — diler arizalari
 # 3433: har mavzuga belgi — getForumTopicIconStickers ro'yxatidan, istak tartibida birinchi topilgani (bir belgi — bir mavzu).
 # Telegram faqat o'z ro'yxatidagi belgini qo'yadi (ixtiyoriy emoji emas); ro'yxatda yo'q bo'lsa — keyingisi.
 MAVZU_BELGI = {'post': ('📣', '📰', '📝'), 'olx': ('🛒', '🛍', '💰'), 'stat': ('📈', '📊', '📉'), 'mijoz': ('🗣', '💬', '👀'),
                'kollaj': ('🎨', '🖼', '🎬'), 'rasm_mobile': ('📱',), 'rasm_pc': ('💻', '🖥', '🖨'),
-               'rasm_camera': ('📷', '📸', '🎬', '🔭'), 'ai': ('🤖', '💡', '🧪'), 'rasmlar': ('🖼', '📁', '📚', '🗂')}
+               'rasm_camera': ('📷', '📸', '🎬', '🔭'), 'ai': ('🤖', '💡', '🧪'), 'rasmlar': ('🖼', '📁', '📚', '🗂'),
+               'diler': ('🤝', '💼', '👥')}
 
 
 def rasm_yonalish(joy):
@@ -10196,6 +10197,128 @@ async def tashco_taxmin_endpoint(request):
         return web.json_response({'ok': False, 'error': 'Server xatosi'}, status=500)
 
 
+# ── 4843.3: DILER — bir martalik taklif havolasi (/diler), anketa, Owner tasdig'i (Apps Script — 4843.2) ──
+DILER_URL = os.environ.get('DILER_URL', '').strip() or SAYT_URL.rstrip('/') + '/diler/'   # sozlama: env DILER_URL
+_DILER_KOD_RE = re.compile(r'^/start(?:@\w+)?\s+d_([a-z0-9]{6,12})$')
+DILER_QADAM = [('diler_ism', 'ism', "👤 Ism / Имя"), ('diler_dokon', 'dokon', "🏪 Do'kon / Магазин"),
+               ('diler_shahar', 'shahar', "📍 Shahar / Город"), ('diler_tel', 'tel', "📱 Telefon / Телефон")]
+_DILER_XATO = {'muddat': "⌛ Havola eskirgan / Ссылка устарела", 'blok': "⛔ Bloklangan / Заблокирован"}
+_DILER_HOLAT = {'tasdiq': "✅ Tasdiqlandi", 'rad': "❌ Rad etildi", 'blok': "⛔ Bloklandi"}
+_DILER_KONTAKT = {"keyboard": [[{"text": "📱 Raqamni ulashish / Поделиться номером", "request_contact": True}]],
+                  "resize_keyboard": True, "one_time_keyboard": True}
+
+
+def diler_kod_ol(text):
+    """«/start d_<kod>» → kod (aks holda None). Oddiy /start va boshqa deep-link'lar — None."""
+    m = _DILER_KOD_RE.match((text or '').strip())
+    return m.group(1) if m else None
+
+
+def diler_xato_matn(msg):
+    return _DILER_XATO.get(msg, "⛔ Havola yaroqsiz / Ссылка недействительна")
+
+
+def diler_qadam_kb(kalit):
+    return _DILER_KONTAKT if kalit == 'tel' else {'remove_keyboard': True}
+
+
+def diler_qadam_ol(s, text, contact=None):
+    """Anketa qadami. s — user_states yozuvi (o'zgaradi). (matn, klaviatura) — keyingi savol yoki ⚠️ qayta;
+    ('', None) — anketa to'ldi (s['d'] da ism · dokon · shahar · tel)."""
+    i = [q[0] for q in DILER_QADAM].index(s['step'])
+    kalit, savol = DILER_QADAM[i][1], DILER_QADAM[i][2]
+    val = ((contact or {}).get('phone_number') if kalit == 'tel' and contact else text) or ''
+    val = val.strip()
+    ok = bool(val) and len(val) <= 80 and not val.startswith('/')
+    if ok and kalit == 'tel':
+        ok = _phone_ok(val)
+    if not ok:
+        return '⚠️ ' + savol, diler_qadam_kb(kalit)
+    s.setdefault('d', {})[kalit] = val
+    if i + 1 >= len(DILER_QADAM):
+        s['step'] = 'diler_yubor'
+        return '', None
+    s['step'] = DILER_QADAM[i + 1][0]
+    return DILER_QADAM[i + 1][2], diler_qadam_kb(DILER_QADAM[i + 1][1])
+
+
+def diler_karta_kb(uid, holat):
+    if holat == 'kutmoqda':
+        return {'inline_keyboard': [[{'text': '✅ Tasdiqlash', 'callback_data': f'dl_ok:{uid}'},
+                                     {'text': '❌ Rad', 'callback_data': f'dl_no:{uid}'}]]}
+    if holat == 'tasdiq':
+        return {'inline_keyboard': [[{'text': '⛔ Bloklash', 'callback_data': f'dl_blok:{uid}'}]]}
+    return {'inline_keyboard': [[{'text': '✅ Tasdiqlash', 'callback_data': f'dl_ok:{uid}'}]]}   # rad / blok — qayta ochish
+
+
+def diler_karta_matn(uid, d, sinov=False):
+    e = lambda k: html_escape(str(d.get(k) or ''))
+    return ((_SINOV_BOSH if sinov else '') + "🤝 <b>Yangi diler</b>\n"
+            f"👤 {e('ism')}\n🏪 {e('dokon')}\n📍 {e('shahar')}\n📱 {e('tel')}\n🆔 <code>{html_escape(str(uid))}</code>")
+
+
+def diler_ochildi_kb():
+    return {'inline_keyboard': [[{'text': '🛍 Saytni ochish / Открыть сайт', 'web_app': {'url': DILER_URL}}]]}
+
+
+def diler_taklif(chat):
+    """Admin /diler — bir martalik havola."""
+    j = _kk_sheet('dilerTaklif')
+    if not j or not j.get('ok') or not j.get('kod'):
+        send_msg(chat, f"⚠️ <code>{html_escape(str((j or {}).get('msg') or 'jadval'))}</code>")
+        return
+    kun = max(1, round((float(j.get('muddat_ts') or 0) / 1000 - time.time()) / 86400))
+    send_msg(chat, f"🤝 <b>Diler havolasi</b>\n<code>https://t.me/{BOT_USERNAME}?start=d_{j['kod']}</code>\n⏳ {kun} kun")
+
+
+def diler_yubor(chat_id, uid, kod, d):
+    """Anketa to'ldi → dilerRoyxat → dilerga holat, Owner'ga karta (🤝 Dilerlar mavzusi)."""
+    j = _kk_sheet('dilerRoyxat', user_id=uid, kod=kod, **d)
+    if not j:
+        user_states[chat_id] = {'step': DILER_QADAM[-1][0], 'kod': kod, 'd': d}
+        send_msg(chat_id, "⚠️ " + DILER_QADAM[-1][2], _DILER_KONTAKT)
+        return
+    if not j.get('ok'):
+        q = next((q for q in DILER_QADAM if q[1] == j.get('msg')), None)
+        if q:   # maydon rad etildi — o'sha savol qayta
+            user_states[chat_id] = {'step': q[0], 'kod': kod, 'd': d}
+            send_msg(chat_id, '⚠️ ' + q[2], diler_qadam_kb(q[1]))
+        else:
+            send_msg(chat_id, diler_xato_matn(j.get('msg')), {'remove_keyboard': True})
+        return
+    if j.get('sinov'):   # admin o'zi sinadi — jadvalga yozilmagan, karta tugmasiz
+        send_msg(admin_joy('diler'), diler_karta_matn(uid, d, sinov=True))
+    elif j.get('holat') == 'kutmoqda':
+        send_msg(admin_joy('diler'), diler_karta_matn(uid, d), diler_karta_kb(uid, 'kutmoqda'))
+    if j.get('holat') == 'tasdiq':
+        send_msg(chat_id, "✅ Ochildi / Открыт", diler_ochildi_kb())
+    else:
+        send_msg(chat_id, "⏳ Kutilmoqda / Ожидание", {'remove_keyboard': True})
+
+
+def diler_tasdiq_tugma(chat, msg, cq_data):
+    """Karta tugmasi: dl_ok / dl_no / dl_blok → dilerTasdiq; karta holati yangilanadi, dilerga xabar."""
+    tur, uid = cq_data.split(':', 1)
+    holat = {'dl_ok': 'tasdiq', 'dl_no': 'rad', 'dl_blok': 'blok'}[tur]
+    j = _kk_sheet('dilerTasdiq', user_id=uid, holat=holat)
+    if not j or not j.get('ok'):
+        send_msg(chat, f"⚠️ <code>{html_escape(str((j or {}).get('msg') or 'jadval'))}</code>")
+        return
+    qatorlar = [q for q in (msg.get('text') or '').split('\n') if q not in _DILER_HOLAT.values()]
+    try:
+        req.post(f'{TG_API}/editMessageText', json={
+            'chat_id': msg.get('chat', {}).get('id'), 'message_id': msg.get('message_id'),
+            'text': '\n'.join(qatorlar + [_DILER_HOLAT[holat]]), 'reply_markup': diler_karta_kb(uid, holat)}, timeout=10)
+    except Exception as e:
+        logger.error(f'diler karta: {type(e).__name__}')
+    if j.get('eski') == holat:
+        return
+    if holat == 'tasdiq':
+        send_msg(int(uid), "✅ Ochildi / Открыт", diler_ochildi_kb())
+    elif holat == 'rad':
+        send_msg(int(uid), "❌ Rad etildi / Отклонено")
+
+
 def _cq_toast(cq_data):
     """answerCallbackQuery matni ('' — toast yo'q). Ishlovchisi ATAYLAB yo'q tugmalar bosilganda — nega hech narsa bo'lmagani.
     Epaqa: «🧪 NAMUNA» xabaridagi tugmalar (callback «namuna», 3214.1) bosilsa jim edi — endi tushuntiriladi."""
@@ -10309,6 +10432,8 @@ async def handle_update(data):
             # G11.2: /toplam va /katalog tasdiqi (faqat admin lichkasi)
             if cq_data.startswith(('kanal_ok:', 'kanal_no:')) and cq_adm:
                 asyncio.create_task(blok(kanal_tasdiq, cq_chat, cq_data.split(':', 1)[1], cq_data.startswith('kanal_ok:')))
+            if cq_data.startswith(('dl_ok:', 'dl_no:', 'dl_blok:')) and cq_adm:   # 4843.3: diler kartasi
+                asyncio.create_task(blok(diler_tasdiq_tugma, cq_chat, cq_msg, cq_data))
             # 3319: konkurs anonsi tasdiqi (faqat admin lichkasiga keladi)
             if cq_data.startswith(('kpost_ok:', 'kpost_no:')) and cq_adm:
                 asyncio.create_task(konkurs_post_tugma(cq_chat, cq.get('message', {}).get('message_id'), cq_data))
@@ -10356,6 +10481,26 @@ async def handle_update(data):
         if not guruhdan and chat_id == ADMIN_ID and user.get('id') == ADMIN_ID and text.split(' ')[0].split('@')[0] == '/tashco':
             asyncio.create_task(blok(tashco_buyruq, chat_id, text.split()[1:2]))
             return
+
+        # 4843.3: diler — «/start d_<kod>» va anketa (lichkada). Oddiy /start bu yerga tushmaydi.
+        if message.get('chat', {}).get('type') == 'private':
+            dk = diler_kod_ol(text)
+            ds = user_states.get(chat_id)
+            if dk:
+                user_states[chat_id] = {'step': DILER_QADAM[0][0], 'kod': dk, 'd': {}}
+                asyncio.create_task(blok(send_msg, chat_id, "🤝 <b>Diler / Дилер</b>\n\n" + DILER_QADAM[0][2]))
+                return
+            if isinstance(ds, dict) and str(ds.get('step', '')).startswith('diler_'):
+                if text.startswith('/'):
+                    user_states.pop(chat_id, None)   # boshqa buyruq — anketa tashlanadi, buyruq eski yo'lda
+                else:
+                    matn, kb = diler_qadam_ol(ds, text, contact)
+                    if matn:
+                        asyncio.create_task(blok(send_msg, chat_id, matn, kb))
+                    else:
+                        user_states.pop(chat_id, None)
+                        asyncio.create_task(blok(diler_yubor, chat_id, user.get('id') or chat_id, ds['kod'], dict(ds['d'])))
+                    return
 
         # 4825: «⏳ Chala qoldi» → «📞 Raqam yo'q» savoliga javob (raqam)
         if adm and user.get('id') == ADMIN_ID and chat_id == ADMIN_ID:
@@ -10538,6 +10683,9 @@ async def handle_update(data):
                 # Javob matni YO'Q — bot jimgina rasm kutadi (docx #9)
             else:
                 await start_konkurs_flow(chat_id, user)
+
+        elif text.split(' ')[0].split('@')[0] == '/diler' and adm:   # 4843.3: bir martalik diler havolasi
+            asyncio.create_task(blok(diler_taklif, chat_id))
 
         elif text == '/ochiq' and adm:   # 4651: ochiq buyurtmalar ro'yxati — hozir
             asyncio.create_task(blok(_ochiq_yubor, chat_id))
