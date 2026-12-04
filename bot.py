@@ -11426,11 +11426,31 @@ def _yandex_go_havola(joy):
             "&level=econom&appmetrica_tracking_id=1178268795219780156")
 
 
+def _buyurtma_uy(joy):
+    """4807: mijozning GPS joyi (Store buyurtmadan oldin oladi, har turda — BTS ham) → (havola, aniqlik_m) | None."""
+    uy = (joy or {}).get('uy')
+    if not isinstance(uy, dict):
+        return None
+    h = _yandex_havola(uy)
+    if not h:
+        return None
+    try:
+        an = int(float(uy.get('aniq') or 0))
+    except Exception:
+        an = 0
+    return h, (an if 0 < an <= 100000 else 0)
+
+
 def _buyurtma_joy_tugma(joy):
     """3633: manzil tugmalari (Owner 2026-11-16: «mijozning adresini beradigan joy yo'q … Yandex mapni ochish chiqsin»).
     Yandex Go — «🗺 Yandex xaritada ochish» (havola emas, tugma) + «📋 Havolani nusxalash»; EMU / BTS — «📋 Filialni nusxalash»
     (copy_text — bir bosishda nusxa). Yo'q bo'lsa — [] ."""
     joy = joy or {}
+    u = _buyurtma_uy(joy)
+    return _buyurtma_joy_tugma0(joy) + ([[{'text': '🏠 Mijoz joyi', 'url': u[0]}]] if u else [])
+
+
+def _buyurtma_joy_tugma0(joy):
     tur = joy.get('tur')
     if tur == 'yandex':
         h = _yandex_havola(joy)
@@ -11447,6 +11467,11 @@ def _buyurtma_joy_matn(joy):
     («📍 EMU: Samarqand, Qo'shko'pir filiali»; BUGUN207 — oldin Yandex havolasi edi); 3316: o'zi olib ketadi — «🏪 O'zim olib ketaman».
     joy = {'tur', 'lat', 'lon', 'manzil'}; turi yo'q (eski sayt) — erkin matn manzil.
     Havola yo'q (Yandex Go'da sayt kalitsiz ishlagan) — «joy belgilanmagan»: mijozdan telefon orqali so'raladi."""
+    u = _buyurtma_uy(joy)
+    return _buyurtma_joy_matn0(joy) + (f'\n🏠 <a href="{u[0]}">Mijoz joyi</a>' + (f' (±{u[1]} m)' if u[1] else '') if u else '')
+
+
+def _buyurtma_joy_matn0(joy):
     tur = joy.get('tur')
     if tur not in _BUYURTMA_TUR:
         return html_escape(joy.get('manzil') or '—')
@@ -14230,6 +14255,17 @@ async def buyurtma_endpoint(request):
             if not (1 <= len(manzil) <= 300):
                 return web.json_response({'error': 'Maydon notogri'}, status=400)
             joy['manzil'] = manzil
+        uy = data.get('uy')   # 4807: mijozning GPS joyi — har turda; yaroqsiz bo'lsa jim tashlanadi (buyurtma to'xtamaydi)
+        if isinstance(uy, dict):
+            try:
+                ul, uo = float(uy.get('lat')), float(uy.get('lon'))
+                if -90 <= ul <= 90 and -180 <= uo <= 180:
+                    joy['uy'] = {'lat': round(ul, 6), 'lon': round(uo, 6)}
+                    an = int(float(uy.get('aniq') or 0))
+                    if 0 < an <= 100000:
+                        joy['uy']['aniq'] = an
+            except Exception:
+                pass
         try:
             kurs = int(float(data.get('kurs', 0) or 0))
         except Exception:
