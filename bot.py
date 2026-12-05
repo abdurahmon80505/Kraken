@@ -11061,8 +11061,13 @@ async def publish_endpoint(request):
 
 def check_init_data(init_data, max_age=86400):
     """Telegram Mini App initData imzosini tekshiradi (HMAC-SHA256).
-    To'g'ri bo'lsa foydalanuvchi id'sini, aks holda None qaytaradi."""
+    To'g'ri bo'lsa foydalanuvchi id'sini, aks holda None qaytaradi.
+    4436: oddiy brauzerda Telegram orqali kirgan OWNER — initData o'rnida vebTok (imzo — bot tokenidan); faqat ADMIN_ID qabul
+    qilinadi (mijoz vebTok'i bu yerda o'tmaydi — mijozga sorov_user), shunda admin yo'llari brauzerda ham ishlaydi."""
     try:
+        if _VEB_TOK_RE.match(str(init_data or '')):
+            u = veb_tok_tekshir(init_data)
+            return ADMIN_ID if u and u['id'] == ADMIN_ID else None
         got = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
         h = got.pop('hash', '')
         if not h:
@@ -16150,6 +16155,16 @@ async def veb_kirish_endpoint(request):
         return web.json_response({'ok': False})
 
 
+async def veb_admin_endpoint(request):
+    """4436: brauzerdagi sayt — kirgan akkaunt (vebTok) Owner'mi. {ok, admin}. Tekshiruv faqat shu yerda (imzo + ADMIN_ID)."""
+    try:
+        data = await request.json()
+        return web.json_response({'ok': True, 'admin': check_init_data(str((data or {}).get('vebTok') or '')) == ADMIN_ID})
+    except Exception as e:
+        logger.error(f'veb_admin_endpoint: {type(e).__name__}')
+        return web.json_response({'ok': False, 'admin': False})
+
+
 async def tg_login_endpoint(request):
     """4429: brauzerdagi sayt — Telegram Login Widget javobi {id, first_name, …, auth_date, hash}. Imzo to'g'ri —
     {ok, user:{id, ism, username}, tok}; aks holda {ok: false}. Admin huquqi bermaydi (sinov — _admin_mi bilan)."""
@@ -16570,6 +16585,7 @@ async def main():
     app.router.add_post('/admin_buyurtma_tahrir', admin_buyurtma_tahrir_endpoint)   # 3306: admin — tarkib / dona / narx
     app.router.add_post('/veb_kirish', veb_kirish_endpoint)       # 4841: brauzerda Telegram orqali kirish
     app.router.add_post('/tg_login', tg_login_endpoint)           # 4429: brauzerda Telegram Login Widget (imzo → tok)
+    app.router.add_post('/veb_admin', veb_admin_endpoint)           # 4436: brauzerda kirgan Owner — admin
     app.router.add_get('/tg_login_holat', tg_login_holat_endpoint)   # 4429: domen tayyormi (BotFather /setdomain)
     app.router.add_post('/kirish_holat', kirish_holat_endpoint)   # BUGUN224: konkurs qatnashchisi — saytda avto-kirish   # BUGUN171: «Sotib olish» — adminga darhol xabar
     app.router.add_post('/konkurs/captcha', konkurs_captcha_endpoint)   # BUGUN125: Mini App tekshiruvi
