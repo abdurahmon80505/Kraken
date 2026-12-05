@@ -14589,6 +14589,8 @@ def _buyurtma_sheet_joy(b):
         joy['_vch'] = b.get('vch')
     if b.get('vch_kod'):
         joy['_vk'] = str(b.get('vch_kod'))[:20]
+    if b.get('arxiv'):
+        joy['_arx'] = int(b['arxiv'])   # 4437: admin «Arxiv»ga olgan vaqt (Apps Script'ga yangi ustunsiz)
     d = {'manba': 'sayt' if b.get('manba') == 'sayt' else 'bot'}
     if joy:
         d['joy'] = json.dumps(joy, ensure_ascii=False)
@@ -14613,6 +14615,9 @@ def _buyurtma_joy_ol(z, yozuv):
     vk = j.pop('_vk', None)
     if vk:
         yozuv['vch_kod'] = vk
+    ax = j.pop('_arx', None)
+    if ax:
+        yozuv['arxiv'] = int(ax) if str(ax).isdigit() else int(time.time())   # 4437
     yozuv['joy'] = j
 
 
@@ -15732,9 +15737,12 @@ async def admin_buyurtma_endpoint(request):
         if check_init_data(str(form.get('initData') or '')) != ADMIN_ID:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         mid, order, amal = str(form.get('uid') or '').strip(), _order_ol(form.get('order')), str(form.get('amal') or '')
-        if not mid.isdigit() or not order or amal not in ('isbot', 'qabul', 'yop'):
+        if not mid.isdigit() or not order or amal not in ('isbot', 'qabul', 'yop', 'arxiv', 'qaytar'):
             return web.json_response({'error': 'parametr'}, status=400)
         mid = int(mid)
+        if amal in ('arxiv', 'qaytar'):   # 4437: ✕ — «Arxiv»ga; HECH QACHON o'chirilmaydi, holat / mijoz / Store'ga tegilmaydi
+            j = _buyurtma_arxiv(mid, order, amal == 'arxiv')
+            return web.json_response(j, status=200 if j.get('ok') else 404)
         natija = ''
         with _MIJOZ_LOCK:
             oldin = next((x.get('holat') for x in _mijoz_ol(mid)['buyurtma'] if x.get('order') == order), None)
@@ -15802,6 +15810,23 @@ def _admin_joy(b):
     return r
 
 
+def _buyurtma_arxiv(mid, order, arxiv):
+    """4437: admin buyurtmani «Arxiv»ga oladi / qaytaradi — faqat `arxiv` belgisi (vaqt). Yozuv o'chmaydi; Sheets'ga joy ichida
+    (_arx). Qaytaradi {ok, arxiv} yoki {error}."""
+    with _MIJOZ_LOCK:
+        b = next((x for x in _mijoz_ol(mid)['buyurtma'] if x.get('order') == order), None)
+        if not b:
+            return {'error': 'Topilmadi'}
+        if arxiv:
+            b['arxiv'] = b.get('arxiv') or int(time.time())
+        else:
+            b.pop('arxiv', None)
+        v = int(b.get('arxiv') or 0)
+        _mijoz_saqlash()
+        _mijoz_sync_belgila('b', mid, order)
+    return {'ok': True, 'arxiv': v}
+
+
 def _admin_buyurtma_dict(u, b):
     """Admin ro'yxatidagi bitta buyurtma (sayt «Buyurtmalar» bo'limi). 3306: tovarda chegirma (1 donaga) ham."""
     return {'uid': u, 'order': b.get('order'), 'ts': b.get('ts'), 'holat': b.get('holat'), 'holat_ts': b.get('holat_ts'),
@@ -15809,6 +15834,7 @@ def _admin_buyurtma_dict(u, b):
             'nik': b.get('nik', ''), 'chek': b.get('chek') or '', 'yetkaz': _yetkaz_javob(b), 'tahrir_ts': b.get('tahrir_ts'),
             'tolov': 'naqd' if _naqdmi(b) else '',   # 3420
             'yetkazish': b.get('yetkazish') or 0, 'jonatildi': bool(b.get('jonatildi')),   # 3312
+            'arxiv': int(b.get('arxiv') or 0),   # 4437: admin «Arxiv»ga olgan vaqt (0 — yo'q)
             'sinov': bool(b.get('sinov')),   # 3394: 🧪 SINOV — saytda belgi, sanoqqa kirmaydi
             'joy': _admin_joy(b), 'foto': b.get('foto') or '',   # 3851: manzil (BTS / EMU matni, Yandex nuqta) · mijoz rasmi
             'tovar': [{'num': x.get('num'), 'nom': x.get('nom'), 'narx': x.get('narx'), 'soni': x.get('soni') or 1,
