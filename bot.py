@@ -9988,6 +9988,10 @@ async def tashco_jasur_endpoint(request):
             mid = int(mid) if str(mid or '').isdigit() else None
             return web.json_response(await blok(tashco_natija, str(data.get('num', '')), mid,
                                                 str(data.get('usul', '')), str(data.get('xato', ''))))
+        if amal == 'ochiq_yop':   # 5518: Boss yopadi — 📦 / ❌ tugmasi bilan bir xil yo'l
+            return web.json_response(await _ochiq_boss_yop(str(data.get('order', '')).upper(), str(data.get('holat', ''))))
+        if amal == 'ochiq':   # 5518: ochiq buyurtmalar — oyda bir Boss'ga (kompyuterdagi ochiq_boss.mjs), Owner'ga emas
+            return web.json_response(await blok(_ochiq_boss_matn))
         if amal == 'panel':   # 4249: Boss paneli (Malika orqali)
             return web.json_response(await blok(tashco_boss_holat))
         if amal == 'boshqar':
@@ -13535,6 +13539,36 @@ def _ochiq_eslatma_ish(hozir=None):
     return natija == 'yuborildi'
 
 
+def _ochiq_boss_matn():
+    """5518: {ok, soni, matn} — oddiy matn (HTML yo'q), Boss navbatiga."""
+    royxat, xs = _ochiq_royxat(), _ochiq_xaridorsiz()
+    if not royxat and not xs:
+        return {'ok': True, 'soni': 0, 'matn': ''}
+    matn, _ = _ochiq_matn_klava(royxat, xs)
+    return {'ok': True, 'soni': len(royxat) + len(xs), 'matn': _html.unescape(re.sub(r'<[^>]+>', '', matn))}
+
+
+async def _ochiq_boss_yop(order, holat):
+    """5518: {ok, natija} — holat 'yopildi' (Store + Ombor sotuvi) | 'bekor'. Mijozga xabar — tugmadagidek."""
+    if holat not in ('yopildi', 'bekor') or not re.fullmatch(r'[A-Z0-9]{4,12}', order):
+        return {'ok': False, 'xato': 'order / holat'}
+    with _MIJOZ_LOCK:
+        uid = next((u for u, m in _MIJOZ.items() if any(x.get('order') == order for x in m['buyurtma'])), None)
+    if uid is None:
+        return {'ok': False, 'xato': 'topilmadi'}
+    uid = int(uid)
+    if holat == 'yopildi':
+        kod, b = await blok(_buyurtma_holat_qoy, uid, order, 'yopildi')
+        if kod == 'ok':
+            await _buyurtma_holat_yakun(ADMIN_ID, uid, order, b, kod, 'yuborildi')
+    else:
+        kod, b = await blok(_ochiq_bekor_qoy, uid, order)
+    if kod == 'ok':
+        asyncio.create_task(_admin_xb_holat(uid, order, b))
+        return {'ok': True, 'natija': holat}
+    return {'ok': False, 'xato': _HOLAT_ADMIN_NOM.get((b or {}).get('holat'), 'topilmadi')}
+
+
 async def ochiq_eslatma_loop():
     """4651: har 10 daqiqada tekshiradi — dushanba / payshanba (4845) ochiq buyurtmalar ro'yxati adminga."""
     await asyncio.sleep(180)   # avval mijoz_sync_loop Sheets'dan yuklab olsin
@@ -16642,7 +16676,7 @@ async def main():
     _fonda(eski_klaviatura_olib_tashla, ADMIN_ID, True)   # 4266: Owner chatida qolgan «📱 Raqamni ulashish» — jim olinadi
     asyncio.create_task(buyurtma_xabar_loop())   # BUGUN295: adminga yetmagan buyurtma xabarlari (sayt zaxirasi ham)
     asyncio.create_task(chek_eslatma_loop())   # BUGUN305: 1 soat chek kelmasa — adminga bitta eslatma
-    asyncio.create_task(ochiq_eslatma_loop())   # 4651 / 4845: dushanba, payshanba — ochiq buyurtmalar ro'yxati adminga
+    # 5518: ochiq_eslatma_loop o'chirildi — ro'yxat Owner'ga emas, oyda bir Boss'ga (amal 'ochiq'); qo'lda — /ochiq
     asyncio.create_task(chala_loop())   # 4825: havola / «Sotib olish» dan keyin 1 soat buyurtma yo'q — adminga
     asyncio.create_task(sharh_loop())   # 3262: 3 kundan keyin baho so'rash, sharh — adminga
     asyncio.create_task(mijoz_kop_loop())   # 3176: /start + kanal voqealari — to'plab, fonda (BUGUN232 navbati o'rniga)
