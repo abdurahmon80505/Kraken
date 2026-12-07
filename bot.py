@@ -8,6 +8,7 @@ import functools
 import hashlib
 import hmac
 import json
+import secrets
 import html as _html
 import urllib.parse
 import time
@@ -10319,6 +10320,249 @@ def diler_tasdiq_tugma(chat, msg, cq_data):
         send_msg(int(uid), "❌ Rad etildi / Отклонено")
 
 
+# ── 4843.7: DILER BUYURTMASI — sayt savati → POST /diler_buyurtma → «Buyurtmalarim» (manba 'diler', tur nalichka / zakaz) →
+# 🤝 Dilerlar mavzusida Owner kartasi [✅ Qabul] [❌ Rad] [💬 Yozish]. To'lov va yetkazish — chatda kelishiladi.
+# Qabul: nalichka tovarlari band (_bron_qoy) → karta oddiy buyurtma holat tugmalariga o'tadi (bh: oqimi). Rad: holat 'bekor'.
+# Narx / nom / min / qoldiq — FAQAT serverdan (dilerKatalog, diler tasdiqlangan bo'lsa); son sayt savat.js qoidasi bilan tekshiriladi.
+# Har tur (nalichka / zakaz) — alohida buyurtma. Admin (3490) — faqat 🧪 SINOV kartasi, yozuv / bron yo'q.
+_DLB_TUR = {'nal': 'nalichka', 'zak': 'zakaz'}
+_DLB_TUR_NOM = {'nalichka': '📦 Nalichka', 'zakaz': '🚢 Zakaz'}
+_DLB_SON_MAX = 100000
+_DLB_QATOR_MAX = 50
+_DLB_OXIRGI = {}      # uid → oxirgi yuborish vaqti (ketma-ket ikki bosish — ikki buyurtma bo'lmasin)
+_DLB_OXIRGI_S = 10
+_DLB_CB_RE = re.compile(r'^dlb_(ok|no):(\d+):([A-Z0-9]{4,12})$')
+_DLB_DILERGA = {'ok': ("✅ Buyurtma №{o} qabul qilindi — to'lov va yetkazish chatda.", "✅ Заказ №{o} принят — оплата и доставка в чате."),
+                'no': ("❌ Buyurtma №{o} rad etildi.", "❌ Заказ №{o} отклонён.")}
+
+
+def _dlb_butun(v, s):
+    try:
+        n = int(float(v))
+    except (TypeError, ValueError):
+        return s
+    return n if n > 0 else s
+
+
+def _dlb_son(v):
+    """Savatdagi son → int (0 — savatda yo'q); buzuq / kasr / manfiy — None."""
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, str) and re.fullmatch(r'\d{1,6}', v.strip()):
+        return int(v.strip())
+    if isinstance(v, int):
+        return v if v >= 0 else None
+    if isinstance(v, float) and v.is_integer() and v >= 0:
+        return int(v)
+    return None
+
+
+def dlb_togri(tur, l, son):
+    """sayt/diler/savat.js togri() bilan bir xil: butun, ≥ min, (son − min) qadamga karrali, nalichkada ≤ eng ko'p (qoldiq)."""
+    if not isinstance(son, int) or isinstance(son, bool) or son <= 0 or son > _DLB_SON_MAX:
+        return False
+    mn, q = _dlb_butun(l.get('min'), 1), _dlb_butun(l.get('qadam'), 1)
+    if son < mn or (son - mn) % q:
+        return False
+    if tur == 'nal':
+        mx = _dlb_butun(l.get('soni'), 0)
+        return son <= (0 if mx < mn else mn + (mx - mn) // q * q)
+    return True
+
+
+def _dlb_pul(x):
+    return ('%.2f' % float(x or 0)).rstrip('0').rstrip('.')
+
+
+def dlb_savat_tekshir(savat, kat):
+    """savat {nal:{num:son}, zak:{num:son}} + dilerKatalog javobi → ({'nal'|'zak': [{num, nom, narx (1 dona), soni}]}, xato).
+    xato: '' · 'savat' (buzuq) · 'bosh' · 'yoq:<num>' (katalogda yo'q) · 'son:<num>' (min / qadam / qoldiqqa mos emas)."""
+    if not isinstance(savat, dict):
+        return None, 'savat'
+    kats = {'nal': {str(x.get('num')): x for x in (kat.get('katalog') or []) if isinstance(x, dict)},
+            'zak': {str(x.get('num')): x for x in (kat.get('zakaz') or []) if isinstance(x, dict)}}
+    nat = {}
+    for t in ('nal', 'zak'):
+        q = savat.get(t) or {}
+        if not isinstance(q, dict) or len(q) > _DLB_QATOR_MAX:
+            return None, 'savat'
+        royxat = []
+        for num, son in q.items():
+            num = str(num).strip()
+            n = _dlb_son(son)
+            if n == 0:
+                continue
+            l = kats[t].get(num)
+            if not l:
+                return None, f'yoq:{num}'
+            if n is None or not dlb_togri(t, l, n):
+                return None, f'son:{num}'
+            try:
+                narx = float(l.get('dilerNarx') or 0)
+            except (TypeError, ValueError):
+                narx = 0
+            if narx <= 0:
+                return None, f'yoq:{num}'
+            royxat.append({'num': num, 'nom': str(l.get('nameUz') or l.get('nameRu') or '')[:80], 'narx': narx, 'soni': n})
+        if royxat:
+            nat[t] = royxat
+    if not nat:
+        return None, 'bosh'
+    return nat, ''
+
+
+def dlb_jami(tovar):
+    """savat.js hisob() bilan bir xil: har qator round(son · narx · 100) / 100."""
+    return round(sum(int(x['soni'] * x['narx'] * 100 + 0.5) / 100 for x in tovar), 2)
+
+
+def dlb_karta_matn(uid, b, sinov=False):
+    """Owner kartasi. Oxirida oddiy buyurtmadagidek holat bloki (⏳ … / 🕒 Buyurtma:) — bh: tugmalari shu qatorni almashtiradi."""
+    e = lambda v: html_escape(str(v or ''))
+    d = b.get('diler') or {}
+    q = [(_SINOV_BOSH if sinov else '') + f"🤝 <b>Diler buyurtma №{e(b.get('order'))}</b> · {_DLB_TUR_NOM.get(b.get('tur'), '')}"]
+    kim = ' · '.join(str(x) for x in (d.get('dokon'), b.get('ism'), d.get('shahar')) if x)
+    if kim:
+        q.append(f"🏪 {e(kim)}")
+    if b.get('tel'):
+        q.append(f"📱 {e(b.get('tel'))}")
+    q.append(f"🆔 <code>{e(uid)}</code>" + (f" · @{e(b.get('nik'))}" if b.get('nik') else ''))
+    q.append('')
+    for x in b.get('tovar') or []:
+        q.append(f"№{e(x.get('num'))} · {e(x.get('nom'))} — {x.get('soni')} × {_dlb_pul(x.get('narx'))}$")
+    q.append(f"💰 <b>Jami: {_dlb_pul(b.get('jami'))}$</b>")
+    if b.get('dlb') == 'qabul':
+        q.append('✅ Qabul qilindi')
+    if b.get('dlb') == 'rad':
+        return '\n'.join(q + ['❌ Rad etildi'])
+    return '\n'.join(q) + f"\n\n⏳ To'lov kutilmoqda\n🕒 Buyurtma: {_kk_vaqt(b.get('ts') or time.time())}"
+
+
+def dlb_karta_kb(uid, b):
+    """Yangi: [✅ Qabul] [❌ Rad] + [💬 Yozish]; qabul — oddiy holat tugmalari (_buyurtma_klava); rad — faqat [💬 Yozish]."""
+    order = b.get('order')
+    if b.get('dlb') == 'qabul':
+        return _buyurtma_klava(uid, order, b.get('holat') or 'kutilmoqda', _dlb_bron_nums(b), b)
+    yoz = [{'text': '💬 Yozish', 'url': f'tg://user?id={uid}'}]
+    if b.get('dlb') == 'rad':
+        return {'inline_keyboard': [yoz]}
+    return {'inline_keyboard': [[{'text': '✅ Qabul', 'callback_data': f'dlb_ok:{uid}:{order}'},
+                                 {'text': '❌ Rad', 'callback_data': f'dlb_no:{uid}:{order}'}], yoz]}
+
+
+def _dlb_bron_nums(b):
+    """Band qilinadigan e'lonlar — faqat nalichka (zakaz tovari omborda yo'q)."""
+    return [str(x.get('num')) for x in (b.get('tovar') or []) if x.get('num')] if b.get('tur') == 'nalichka' else []
+
+
+def _dlb_order(uid):
+    with _MIJOZ_LOCK:
+        bor = {x.get('order') for x in _mijoz_ol(uid)['buyurtma']}
+    while True:
+        k = 'D' + ''.join(secrets.choice('ABCDEFGHJKLMNPQRSTUVWXYZ23456789') for _ in range(6))
+        if k not in bor:
+            return k
+
+
+def _dlb_yoz(uid, order, tur, tovar, d, nik, til, sinov):
+    """Yozuv «Buyurtmalarim» ga (sinovda — yozilmaydi). admin_xabar — vaqt: restartdagi qayta yuborish oqimiga tushmaydi."""
+    ts = time.time()
+    b = {'order': order, 'ts': ts, 'holat': 'kutilmoqda', 'tovar': tovar, 'jami': dlb_jami(tovar), 'tur': tur,
+         'ism': str(d.get('ism') or '')[:80], 'tel': str(d.get('tel') or '')[:40], 'til': til,
+         'nik': re.sub(r'[^\w.]', '', str(nik or ''))[:40], 'joy': {}, 'manba': 'diler', 'dlb': 'yangi',
+         'diler': {k: str(d.get(k) or '')[:80] for k in ('dokon', 'shahar') if d.get(k)},
+         'admin_xabar': _kk_vaqt(ts)[-5:], 'tolov': ''}
+    if sinov:
+        return b
+    with _MIJOZ_LOCK:
+        m = _mijoz_ochiq(uid)
+        m['buyurtma'].insert(0, b)
+        del m['buyurtma'][MIJOZ_BUYURTMA_MAX:]
+        _mijoz_saqlash()
+        _mijoz_sync_belgila('b', uid, order)
+    return dict(b)
+
+
+async def diler_buyurtma_endpoint(request):
+    """POST {initData, savat:{nal:{num:son}, zak:{num:son}}, til} → {'ok', 'buyurtma':[{order, tur, jami}]} (admin — 'sinov').
+    401 imzo · 403 diler tasdiqlanmagan · 400 savat xatosi ('yoq:num' / 'son:num' / 'bosh') · 429 ketma-ket · 503 jadval javob bermadi."""
+    try:
+        data = await request.json()
+        init = str(data.get('initData') or '')
+        uid = check_init_data(init)
+        if not uid:
+            return web.json_response({'error': 'Imzo notogri'}, status=401)
+        if time.time() - _DLB_OXIRGI.get(uid, 0) < _DLB_OXIRGI_S:
+            return web.json_response({'error': 'band'}, status=429)
+        kat = await blok(_kk_sheet, 'dilerKatalog', initData=init)
+        if not kat:
+            return web.json_response({'error': 'jadval'}, status=503)
+        if not kat.get('ok'):
+            return web.json_response({'error': 'ruxsat'}, status=403)
+        nat, xato = dlb_savat_tekshir(data.get('savat'), kat)
+        if xato:
+            return web.json_response({'error': xato}, status=400)
+        _DLB_OXIRGI[uid] = time.time()
+        til = data.get('til') if data.get('til') in ('uz', 'ru') else ''
+        try:
+            user = json.loads(dict(urllib.parse.parse_qsl(init)).get('user') or '{}')
+        except ValueError:
+            user = {}
+        d = dict(kat.get('diler') or {}) if isinstance(kat.get('diler'), dict) else {}
+        if not d.get('ism'):
+            d['ism'] = ' '.join(str(user.get(k) or '') for k in ('first_name', 'last_name')).strip()
+        sinov = _admin_mi(uid)
+        javob = []
+        for t, tovar in nat.items():
+            order = await blok(_dlb_order, uid)
+            b = await blok(_dlb_yoz, uid, order, _DLB_TUR[t], tovar, d, user.get('username'), til, sinov)
+            if sinov:
+                await blok(send_msg, admin_joy('diler'), dlb_karta_matn(uid, b, sinov=True))
+            else:
+                await blok(send_msg, admin_joy('diler'), dlb_karta_matn(uid, b), dlb_karta_kb(uid, b))
+            javob.append({'order': order, 'tur': b['tur'], 'jami': b['jami']})
+        return web.json_response({'ok': True, 'buyurtma': javob, **({'sinov': True} if sinov else {})})
+    except Exception as e:
+        logger.error(f'diler_buyurtma_endpoint: {type(e).__name__}')
+        return web.json_response({'error': 'xato'}, status=500)
+
+
+def diler_buyurtma_tugma(chat, msg, cq_data):
+    """Karta: dlb_ok / dlb_no — faqat yangi (kutilmoqda) buyurtmada bir marta. Qabul → bron (nalichka) + holat tugmalari; rad → bekor."""
+    m = _DLB_CB_RE.match(cq_data or '')
+    if not m:
+        return
+    amal, uid, order = m.group(1), int(m.group(2)), m.group(3)
+    with _MIJOZ_LOCK:
+        b = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == order), None)
+        if not b:
+            send_msg(chat, f"ℹ️ Buyurtma №{html_escape(order)} bot xotirasida topilmadi.")
+            return
+        if b.get('dlb') in ('qabul', 'rad') or b.get('holat') != 'kutilmoqda':
+            send_msg(chat, f"ℹ️ №{html_escape(order)} — allaqachon: {html_escape(_HOLAT_ADMIN_NOM.get(b.get('holat'), b.get('holat')))}.")
+            return
+        if amal == 'ok':
+            b['dlb'] = 'qabul'
+        else:
+            b.update(dlb='rad', holat='bekor', bekor_ts=time.time(), holat_ts=time.time())
+        _mijoz_saqlash()
+        _mijoz_sync_belgila('b', uid, order)
+        b = dict(b)
+    if amal == 'ok':
+        for n in _dlb_bron_nums(b):
+            _bron_qoy(n, uid, order)
+    try:
+        req.post(f'{TG_API}/editMessageText', json={
+            'chat_id': msg.get('chat', {}).get('id'), 'message_id': msg.get('message_id'), 'parse_mode': 'HTML',
+            'text': dlb_karta_matn(uid, b), 'reply_markup': dlb_karta_kb(uid, b)}, timeout=10)
+    except Exception as e:
+        logger.error(f'diler buyurtma karta: {type(e).__name__}')
+    uz, ru = _DLB_DILERGA[amal]
+    o = html_escape(order)
+    til = b.get('til')
+    send_msg(uid, uz.format(o=o) if til == 'uz' else ru.format(o=o) if til == 'ru' else uz.format(o=o) + '\n' + ru.format(o=o))
+
+
 def _cq_toast(cq_data):
     """answerCallbackQuery matni ('' — toast yo'q). Ishlovchisi ATAYLAB yo'q tugmalar bosilganda — nega hech narsa bo'lmagani.
     Epaqa: «🧪 NAMUNA» xabaridagi tugmalar (callback «namuna», 3214.1) bosilsa jim edi — endi tushuntiriladi."""
@@ -10434,6 +10678,8 @@ async def handle_update(data):
                 asyncio.create_task(blok(kanal_tasdiq, cq_chat, cq_data.split(':', 1)[1], cq_data.startswith('kanal_ok:')))
             if cq_data.startswith(('dl_ok:', 'dl_no:', 'dl_blok:')) and cq_adm:   # 4843.3: diler kartasi
                 asyncio.create_task(blok(diler_tasdiq_tugma, cq_chat, cq_msg, cq_data))
+            if cq_data.startswith(('dlb_ok:', 'dlb_no:')) and cq_adm:   # 4843.7: diler buyurtma kartasi
+                asyncio.create_task(blok(diler_buyurtma_tugma, cq_chat, cq_msg, cq_data))
             # 3319: konkurs anonsi tasdiqi (faqat admin lichkasiga keladi)
             if cq_data.startswith(('kpost_ok:', 'kpost_no:')) and cq_adm:
                 asyncio.create_task(konkurs_post_tugma(cq_chat, cq.get('message', {}).get('message_id'), cq_data))
@@ -12412,6 +12658,8 @@ def _sotuv_sheet_yoz(uid, b):
     3394: sinov (admin) buyurtmasi — Store'ga / Ombor'ga sotuv YOZILMAYDI (True — qayta urinish so'ralmasin)."""
     if (b or {}).get('sinov') or _admin_mi(uid):   # 3490: admin — hech qachon
         return True
+    if (b or {}).get('manba') == 'diler' and b.get('tur') == 'zakaz':   # 4843.7: zakaz tovari omborda yo'q — Store'ga sotuv yo'q
+        return True
     try:
         tovar = [{'num': x.get('num'), 'soni': x.get('soni') or 1, 'narx': x.get('narx'), 'chegirma': x.get('chegirma') or 0}
                  for x in (b.get('tovar') or []) if x.get('num')]   # BUGUN287: narx — haqiqiy (kelishilgan), chegirma — 1 donaga
@@ -12447,6 +12695,8 @@ async def _buyurtma_xabar_yangila(chat_id, message_id, xabar, uid, order, b, jor
     """Admin buyurtma xabari: tugmalar yangilanadi, xabardagi holat qatori joriy holatda bo'lmasa — u ham.
     3302: 'eski' da ham (holat boshqa xabarda surilgan); shu buyurtmaning boshqa admin xabarlari (`admin_xb`) ham yangilanadi."""
     bron_nums = [str(x.get('num')) for x in (b.get('tovar') or []) if x.get('num')]
+    if b.get('manba') == 'diler':   # 4843.7: zakaz — band qilinmaydi
+        bron_nums = _dlb_bron_nums(b)
     klava = _buyurtma_klava(uid, order, joriy, bron_nums, b)
     xb = xabar or {}
     rasmli = not xb.get('text') and bool(xb.get('caption'))   # BUGUN296: chek nusxasi — rasm, matni caption'da
@@ -14646,7 +14896,11 @@ def _buyurtma_sheet_joy(b):
         joy['_vch'] = b.get('vch')
     if b.get('vch_kod'):
         joy['_vk'] = str(b.get('vch_kod'))[:20]
-    d = {'manba': 'sayt' if b.get('manba') == 'sayt' else 'bot'}
+    if b.get('manba') == 'diler':   # 4843.7: Qabul / Rad holati + do'kon — joy JSON ichida
+        joy['_dlb'] = b.get('dlb') or 'yangi'
+        if b.get('diler'):
+            joy['_dlr'] = b['diler']
+    d = {'manba': b.get('manba') if b.get('manba') in ('sayt', 'diler') else 'bot'}
     if joy:
         d['joy'] = json.dumps(joy, ensure_ascii=False)
     return d
@@ -14670,6 +14924,12 @@ def _buyurtma_joy_ol(z, yozuv):
     vk = j.pop('_vk', None)
     if vk:
         yozuv['vch_kod'] = vk
+    dlb = j.pop('_dlb', None)   # 4843.7
+    if dlb:
+        yozuv['dlb'] = dlb
+    dlr = j.pop('_dlr', None)
+    if isinstance(dlr, dict):
+        yozuv['diler'] = dlr
     yozuv['joy'] = j
 
 
@@ -14778,7 +15038,7 @@ def _mijoz_sheet_birlash(j):
             if 'yetkazish' in b:   # 3312: eski Apps Script bermaydi — botdagi qiymat saqlanadi
                 yozuv['yetkazish'] = b.get('yetkazish') or 0
                 yozuv['jonatildi'] = bool(b.get('jonatildi'))
-            if b.get('manba') in ('bot', 'sayt'):   # 3641
+            if b.get('manba') in ('bot', 'sayt', 'diler'):   # 3641; 4843.7: diler
                 yozuv['manba'] = b['manba']
             _buyurtma_joy_ol(b, yozuv)   # 3641: manzil / sovg'a / vaucher — qayta yonganda ham
             i = next((n for n, x in enumerate(m['buyurtma']) if x.get('order') == order), -1)
@@ -14983,6 +15243,7 @@ async def mijoz_holat_endpoint(request):
             tels = _mijoz_tels_javob(m)
             buyurtma = [{'order': b.get('order'), 'ts': b.get('ts'), 'holat': b.get('holat'), 'jami': b.get('jami'),
                          'tur': b.get('tur', ''), 'chek': b.get('chek') or '',   # 3259: chek holati (HH:MM · 'kut' · '')
+                         'dlb': b.get('dlb') or '',   # 4843.7: diler buyurtmasi — 'yangi' / 'qabul' / 'rad'
                          'tolov': 'naqd' if _naqdmi(b) else '',   # 3420
                          'ck': _chek_imzo(b.get('order')),   # 3397: to'lov sahifasidan chek kaliti
                          'yetkaz': _yetkaz_javob(b),   # 3288: isbot · qabul · sharh
@@ -16565,6 +16826,7 @@ async def main():
     app.router.add_post('/havola_ochildi', havola_ochildi_endpoint)   # 4825: elon_ / guruh_ / savat_ havolasi ochildi
     app.router.add_post('/bron_tekshir', bron_tekshir_endpoint)   # BUGUN208: «Sotib olish» — e'lon bronmi (faqat true/false)
     app.router.add_post('/buyurtma', buyurtma_endpoint)
+    app.router.add_post('/diler_buyurtma', diler_buyurtma_endpoint)   # 4843.7: diler savati → buyurtma
     app.router.add_post('/mijoz_holat', mijoz_holat_endpoint)   # BUGUN225: profil — raqamlar (BUGUN271: to'liq, faqat egasiga) + Buyurtmalarim
     app.router.add_post('/chek_tolov', chek_tolov_endpoint)   # 3397: to'lov sahifasidan chek (kalit — buyurtma HMAC)
     app.router.add_post('/chek_holat', chek_holat_endpoint)   # 3397: to'lov sahifasi — chek holati
