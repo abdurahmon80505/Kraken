@@ -2992,7 +2992,13 @@ def kanal_post(num, yonalish=None, olx=True):
 
 
 def kanal_tahrir(num):
-    """Kanaldagi postni e'lonning hozirgi holatiga moslaydi. (True, '') / (False, sabab)."""
+    """Kanaldagi postni e'lonning hozirgi holatiga moslaydi. (True, '') / (False, sabab).
+    5548: bitta e'lon — navbat bilan (qulf); kesh qulf ichida o'qiladi — keyingi tahrir eng yangi holatni ko'radi."""
+    with _kanal_tahrir_qulf(num):
+        return _kanal_tahrir_ich(num)
+
+
+def _kanal_tahrir_ich(num):
     elon, models = elon_cache_get(num)
     if not elon:
         return False, "e'lon topilmadi"
@@ -3002,16 +3008,33 @@ def kanal_tahrir(num):
     # A26: tahrirda ham suv belgisi (joyi o'zgargan bo'lsa — yangi joyda). editMessageText — bildirishnomasiz
     # MS3.1: har kanaldagi posti (yo'nalishi o'ziniki); kollaj — asosiy post bo'yicha
     # 3403: ikki yo'nalishli e'lon bir kanalda to'plamda, boshqasida alohida bo'lishi mumkin — har post o'z ko'rinishida
+    # 5548 (Owner 2026-12-07, №313): bir postni bir vaqtda bir necha oqim tahrirlardi (3 ta holat tugmasi → 3 ta fon) —
+    # «canceled by new edit message request» ×2, «Too Many Requests: retry after 6». Endi: bitta e'lon — navbat bilan (qulf),
+    # 429 — N soniya kutib qayta (_429_bilan).
     natija = (True, '')
     for y, chat, m in kanal_postlar(elon):
         if post_toplammi(elon, models, y, chat, m):
-            ok, xato = toplam_tahrir(m, chat)
+            ok, xato = _429_bilan(toplam_tahrir, m, chat)
         else:
-            ok, xato = kanal_rich_yubor(num, elon, models, chat, m, kollaj=kollajmi(mid),
-                                        yonalish=y or post_yonalish(elon, models, mid=m))
+            ok, xato = _429_bilan(lambda c, mm, yy: kanal_rich_yubor(num, elon, models, c, mm, kollaj=kollajmi(mid),
+                                  yonalish=yy or post_yonalish(elon, models, mid=mm)), chat, m, y)
         if not ok and natija[0]:
             natija = (False, xato)
     return natija
+
+
+_KANAL_QULFLAR = {}
+_KANAL_QULFLAR_L = threading.Lock()
+
+
+def _kanal_tahrir_qulf(num):
+    """5548: e'lon raqami bo'yicha qulf — bitta postga tahrirlar ketma-ket boradi."""
+    k = str(num).strip()
+    with _KANAL_QULFLAR_L:
+        q = _KANAL_QULFLAR.get(k)
+        if q is None:
+            q = _KANAL_QULFLAR[k] = threading.Lock()
+        return q
 
 
 def olx_albom(num, jim=False):
@@ -12421,24 +12444,46 @@ def sotuv_kanal_yangila(nums):
     kanalda «aktual» turgan. E'lon Store'dan QAYTA olinadi (xotirada eski holat). Post yo'q — hech narsa. Tahrir bo'lmasa —
     adminga bitta qator; yangi post YUBORILMAYDI (sotuv paytida kanalga yangi xabar chiqmasin). Fonda (_fonda) — sekin."""
     for num in dict.fromkeys(str(n).strip() for n in nums or [] if str(n or '').strip().isdigit()):
-        try:
-            yangi, _ = fetch_elon_by_num(num)
-            if not yangi:
-                logger.warning(f'sotuv_kanal_yangila №{num}: Store javob bermadi')
+        # 5548: shu e'lon allaqachon yangilanyapti — «yana bir marta» belgisi qo'yiladi, ishlayotgan oqim tugagach
+        # bir marta qayta o'tadi (3 ta tugma → ko'pi bilan 2 ta tahrir, ketma-ket).
+        with _SOTUV_KANAL_L:
+            if num in _SOTUV_KANAL_ISH:
+                _SOTUV_KANAL_ISH[num] = True
                 continue
-            with _elon_cache_lock:
-                eski = _ELON_CACHE['by_num'].get(num)
-            yangi['num'] = num
-            elon_cache_put(yangi)
-            for g in {guruh_idsi(eski), guruh_idsi(yangi)} - {''}:
-                guruh_yangila_keyin(g)
-            if not kanal_msg_id(yangi):
-                continue
-            ok, xato = kanal_tahrir(int(num))
-            if not ok:
-                send_msg(admin_joy('post'), f"⚠️ №{num} sotildi, lekin kanal posti yangilanmadi: <code>{html_escape(str(xato))}</code>")
-        except Exception as e:
-            logger.error(f'sotuv_kanal_yangila №{num}: {type(e).__name__}')
+            _SOTUV_KANAL_ISH[num] = False
+        while True:
+            _sotuv_kanal_bitta(num)
+            with _SOTUV_KANAL_L:
+                if not _SOTUV_KANAL_ISH.get(num):
+                    _SOTUV_KANAL_ISH.pop(num, None)
+                    break
+                _SOTUV_KANAL_ISH[num] = False
+
+
+_SOTUV_KANAL_ISH = {}   # num → «tugagach yana bir marta» (True/False); kalit bor — oqim ishlayapti
+_SOTUV_KANAL_L = threading.Lock()
+
+
+def _sotuv_kanal_bitta(num):
+    """5548: sotuv_kanal_yangila'ning bitta e'loni (Store'dan qayta o'qish → kesh → kanal posti)."""
+    try:
+        yangi, _ = fetch_elon_by_num(num)
+        if not yangi:
+            logger.warning(f'sotuv_kanal_yangila №{num}: Store javob bermadi')
+            return
+        with _elon_cache_lock:
+            eski = _ELON_CACHE['by_num'].get(num)
+        yangi['num'] = num
+        elon_cache_put(yangi)
+        for g in {guruh_idsi(eski), guruh_idsi(yangi)} - {''}:
+            guruh_yangila_keyin(g)
+        if not kanal_msg_id(yangi):
+            return
+        ok, xato = kanal_tahrir(int(num))
+        if not ok:
+            send_msg(admin_joy('post'), f"⚠️ №{num} sotildi, lekin kanal posti yangilanmadi: <code>{html_escape(str(xato))}</code>")
+    except Exception as e:
+        logger.error(f'sotuv_kanal_yangila №{num}: {type(e).__name__}')
 
 
 async def _admin_xb_holat(uid, order, b):
@@ -12464,10 +12509,29 @@ async def _admin_xb_holat(uid, order, b):
         logger.error(f'admin_xb_holat: №{order} — {type(e).__name__}')
 
 
+# 5548 (Owner 2026-12-07, №S8W7KZ): To'landi → Tayyor → Topshirildi — 3 bosish, mijozga 3 marta yetmadi → «xabar bormadi» ×3.
+# Endi shu buyurtma bo'yicha ogohlantirish bir marta (MIJOZ_XATO_TAKROR_S ichida takrorlanmaydi; holat baribir saqlanadi).
+MIJOZ_XATO_TAKROR_S = int(os.environ.get('MIJOZ_XATO_TAKROR_S', '21600') or 21600)
+_MIJOZ_XATO_OGOH = {}
+_MIJOZ_XATO_L = threading.Lock()
+
+
+def _mijoz_xato_birinchimi(order):
+    """True — shu buyurtma uchun «mijozga xabar bormadi» hali aytilmagan (yoki MIJOZ_XATO_TAKROR_S o'tgan)."""
+    t = time.time()
+    with _MIJOZ_XATO_L:
+        for k in [k for k, v in _MIJOZ_XATO_OGOH.items() if t - v > MIJOZ_XATO_TAKROR_S]:
+            _MIJOZ_XATO_OGOH.pop(k, None)
+        if str(order) in _MIJOZ_XATO_OGOH:
+            return False
+        _MIJOZ_XATO_OGOH[str(order)] = t
+        return True
+
+
 async def _buyurtma_holat_yakun(chat_id, uid, order, b, kod, natija):
     """Holat surilgach: mijozga yetmagan bo'lsa ⚠️ adminga; BUGUN275: tasdiqlangan (to'langan / yo'lda / yetkazilgan) buyurtma → Store'ga
     sotuv yozuvi, e'lonlar «sotildi». 'eski' ham — bir xil tugma qayta bosilsa Store'ga yozish qayta uriniladi (Store takror yozmaydi)."""
-    if kod == 'ok' and natija != 'yuborildi':
+    if kod == 'ok' and natija != 'yuborildi' and _mijoz_xato_birinchimi(order):
         await blok(send_msg, chat_id, f"⚠️ №{html_escape(order)}: holat saqlandi, lekin mijozga xabar bormadi "
                                       f"(botni to'xtatgan bo'lishi mumkin). «Mijozga yozish» orqali o'zingiz yozing.")
     if kod in ('ok', 'eski') and b and _tasdiqlangan(b):
