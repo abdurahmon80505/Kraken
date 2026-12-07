@@ -78,4 +78,10 @@ async def sinov():
 
 
 asyncio.run(sinov())
+# 5518: Boss matni — oddiy matn, HTML yo'q; avtomatik sikl ishga tushmaydi
+j = bot._ochiq_boss_matn()
+assert j['ok'] and j['soni'] >= 1 and 'Ochiq buyurtmalar' in j['matn'] and '<b>' not in j['matn'], j
+assert 'asyncio.create_task(ochiq_eslatma_loop())' not in open(bot.__file__, encoding='utf-8').read()
+assert asyncio.run(bot._ochiq_boss_yop('XXXX', 'yopildi')) == {'ok': False, 'xato': 'topilmadi'}
+assert not asyncio.run(bot._ochiq_boss_yop('S3CZVC', 'nimadir'))['ok']
 print('OK')
