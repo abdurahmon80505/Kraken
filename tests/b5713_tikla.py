@@ -1,6 +1,6 @@
 """5713: (1) /admin_tikla — yo'qolgan buyurtma jim qayta yoziladi: tasdiqlangan → bitta sotuvYoz, bekor → sotuv yo'q, xabar yo'q,
-takror chaqiruv qayta yozmaydi; (2) Yandex Go «yo'lga chiqaryapsizmi?» da raqam nusxalash tugmasi; (3) «⏳ Chala qoldi» savat_
-kodi → tarkib + narx + jami, o'qilmasa xabar yo'q. Tarmoq — soxta. python tests/b5713_tikla.py → «OK»"""
+takror chaqiruv qayta yozmaydi; (2) Yandex Go «yo'lga chiqaryapsizmi?» da raqam nusxalash tugmasi; (3) 5716: «⏳ Chala qoldi» Owner'ga
+umuman ketmaydi. Tarmoq — soxta. python tests/b5713_tikla.py → «OK»"""
 import asyncio
 import json
 import os
@@ -92,24 +92,11 @@ async def sinov():
     klava = next(p for u, p in TG if u == 'sendMessage')['reply_markup']['inline_keyboard']
     assert len(klava) == 1 and 'copy_text' not in klava[0][0]
 
-    # 4) «Chala qoldi» — savat_ kodi → tarkib, kelishilgan narx, jami, «✅ Sotildi»; o'qilmasa — yuborilmaydi
-    SAVAT['ab12cd'] = {'ok': True, 'nums': ['1010', '1011'], 'narxlar': {'1010': {'narx': 3.5}}}
+    # 4) 5716: «Chala qoldi» — savat_ havolasi ham Owner'ga xabar bermaydi
     t0 = 1765000000
     bot._chala_yoz({'id': 7001, 'ism': 'Savatchi', 'username': 'sv1'}, 'savat_ab12cd', None, t0)
-    bot._chala_yoz({'id': 7002, 'ism': 'Bosh', 'username': ''}, 'savat_eskikod', None, t0)
     TG.clear()
-    assert bot._chala_ish(t0 + bot.CHALA_S + 1) == 1, TG
-    p = next(p for u, p in TG if u == 'sendMessage')
-    assert '№1010 · Pixel 11 Pro gilof · $3.5' in p['text'] and '№1011 · Kabel · $3' in p['text'] and '🛒 Jami: $6.5' in p['text'], p['text']
-    assert 'savat_' not in p['text']
-    tug = p['reply_markup']['inline_keyboard']
-    assert tug[0][0]['callback_data'] == 'cs:ok:7001' and tug[1][0]['url'] == 'tg://user?id=7001'
-    assert bot._CHALA['7002']['esl'] == '-' and bot._chala_ish(t0 + bot.CHALA_S + 60) == 0   # tovarsiz — jim, qayta ham yo'q
-    bot._MIJOZ['7001'] = {'tels': {}, 'buyurtma': []}
-    SH.clear()
-    assert bot._chala_tugma_ish(bot.ADMIN_ID, bot._CHALA['7001']['mid'], 'cs:bez:7001') == 'ok'
-    d = sotuvlar()[-1]
-    assert [(x['num'], x['narx']) for x in d['tovar']] == [('1010', 3.5), ('1011', 3.0)], d
+    assert bot._chala_ish(t0 + bot.CHALA_S + 1) == 0 and not TG, TG
     print('OK')
 
 
