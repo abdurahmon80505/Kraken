@@ -13082,6 +13082,24 @@ def _chek_qisqa(soz, sig):
     return soz if len(soz) <= sig else soz[:sig - 1].rstrip() + '…'
 
 
+def _chek_ochiq(lst):
+    """5710: chek faqat karta buyurtmasiga — kartasi bor bo'lsa naqd (💵) buyurtmalar tanlovga chiqmaydi; kartasi umuman
+    yo'q bo'lsa naqd ham qoladi (naqd tanlab, keyin karta bilan to'lagan bo'lishi mumkin)."""
+    karta = [b for b in lst if not _naqdmi(b)]
+    return karta or list(lst)
+
+
+def _chek_tugma_nom(b, n=24):
+    """5710: chek tanlash tugmasi — №, birinchi tovar nomi (qisqa, +N), summa."""
+    tov = b.get('tovar') or []
+    nom = re.sub(r'\s+', ' ', str((tov[0] or {}).get('nom') or '')).strip() if tov else ''
+    if len(nom) > n:
+        nom = nom[:n - 1].rstrip() + '…'
+    if len(tov) > 1:
+        nom += f' +{len(tov) - 1}'
+    return f"№{b.get('order')}" + (f' · {nom}' if nom else '') + f' · {_chek_summa_s(b)}'
+
+
 def _chek_oyna(uid, hozir=None):
     """3386: 'kut' — «To'landim» bosilgan, chek kutilmoqda · 'oyna' — chek qabul qilinganiga 30 daqiqa bo'lmagan va buyurtma hali
     to'lov kutmoqda (keyingi xabar — qo'shimcha) · None — chek holati yo'q (xabar o'z yo'lida)."""
@@ -13289,9 +13307,10 @@ def _chek_qabul(uid, user, message):
         else:
             oy = _CHEK_OYNA.get(uid)
             with _MIJOZ_LOCK:
-                ochiq = [dict(b) for b in _chek_buyurtmalar(uid) if b.get('holat') == 'kutilmoqda']
-            takror = next((b for b in ochiq if fid and fid in (b.get('chek_fid') or [])), None)
-            kut = next((b for b in ochiq if b.get('chek') == 'kut'), None)
+                hammasi = [dict(b) for b in _chek_buyurtmalar(uid) if b.get('holat') == 'kutilmoqda']
+            takror = next((b for b in hammasi if fid and fid in (b.get('chek_fid') or [])), None)
+            kut = next((b for b in hammasi if b.get('chek') == 'kut'), None)
+            ochiq = _chek_ochiq(hammasi)   # 5710: karta buyurtmasi bor bo'lsa — naqdlar chetda
             # yangi FAYL va bir nechta ochiq buyurtma — boshqa buyurtmaniki bo'lishi mumkin: qo'shimcha emas, so'raladi
             qosh = (None if kut or (fid and len(ochiq) > 1)
                     else next((b for b in ochiq if oy and b.get('order') == oy['order']), None))
@@ -13344,7 +13363,7 @@ def _chek_qabul(uid, user, message):
             f"ℹ️ Этот чек уже принят — заказ №{o}. Админ свяжется с вами."), {'inline_keyboard': [[_chek_admin_tugma()]]})
         return 'dup'
     if holat == 'tanla':
-        qator = [[{'text': f"№{b.get('order')} · {_chek_summa_s(b)}", 'callback_data': f"chm:{b.get('order')}:{mid}"}]
+        qator = [[{'text': _chek_tugma_nom(b), 'callback_data': f"chm:{b.get('order')}:{mid}"}]
                  for b in ochiq[:6]]
         _chek_yubor(uid, _chek_matn(til, "🧾 Bu chek qaysi buyurtma uchun?", "🧾 Для какого заказа этот чек?"),
                     {'inline_keyboard': qator})
@@ -15259,6 +15278,40 @@ def _bekor_adminga(uid, b, bosh_nums):
         logger.error(f'bekor adminga: {e}')
 
 
+def _buyurtma_bekor(uid, order, admin=False):
+    """Faqat «kutilmoqda» buyurtma → «bekor»; shu buyurtmaning broni bo'shaydi. Ombor soni o'zgarmaydi — kutilmoqda buyurtma
+    sotuv yozmagan (sotuv to'lov / topshirishda). 5710: admin=True — admin saytdan (adminga «mijoz bekor qildi» xabari ketmaydi).
+    Event loop ichidan chaqiriladi. Qaytaradi (javob, http holat)."""
+    with _MIJOZ_LOCK:
+        b = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == order), None)
+        if not b:
+            return {'error': 'Topilmadi'}, 404
+        if b.get('holat') == 'bekor':
+            return {'ok': True, 'holat': 'bekor', 'takror': True}, 200
+        if b.get('holat') != 'kutilmoqda':
+            return {'error': 'Bekor qilib bolmaydi'}, 409
+        b['holat'] = 'bekor'
+        b['bekor_ts'] = b['holat_ts'] = time.time()
+        if admin:
+            b['bekor_kim'] = 'admin'
+        _mijoz_saqlash()
+        _mijoz_sync_belgila('b', uid, order)
+        nusxa = dict(b)
+    asyncio.create_task(_admin_xb_holat(uid, order, nusxa))   # epaqa: admin xabarlarida «✅ To'lov keldi» / bron qolmasin
+    bosh = []
+    for x in (b.get('tovar') or []):
+        n = str(x.get('num') or '')
+        br = _BRON.get(n)
+        if br and br.get('order') == order and br.get('uid') == uid:
+            _BRON.pop(n, None)
+            bosh.append(n)
+    if bosh:
+        _bron_saqlash()
+    if not admin:
+        asyncio.get_event_loop().run_in_executor(None, _bekor_adminga, uid, b, bosh)
+    return {'ok': True, 'holat': 'bekor', 'bron': bosh}, 200
+
+
 async def buyurtma_bekor_endpoint(request):
     """BUGUN225: mijoz «Buyurtmalarim» da «Bekor qilish» bosdi. Faqat o'z buyurtmasi, faqat «kutilmoqda» holatida.
     Bron (shu buyurtmaniki) bekor bo'ladi, adminga «❌ mijoz bekor qildi». Takror bosish — zarari yo'q (ikkinchi xabar ketmaydi)."""
@@ -15270,31 +15323,8 @@ async def buyurtma_bekor_endpoint(request):
         order = str(data.get('order', '') or '').strip().upper()
         if not re.fullmatch(r'[A-Z0-9]{4,12}', order):
             return web.json_response({'error': 'Buyurtma raqami notogri'}, status=400)
-        with _MIJOZ_LOCK:
-            b = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == order), None)
-            if not b:
-                return web.json_response({'error': 'Topilmadi'}, status=404)
-            if b.get('holat') == 'bekor':
-                return web.json_response({'ok': True, 'holat': 'bekor', 'takror': True})
-            if b.get('holat') != 'kutilmoqda':
-                return web.json_response({'error': 'Bekor qilib bolmaydi'}, status=409)
-            b['holat'] = 'bekor'
-            b['bekor_ts'] = b['holat_ts'] = time.time()
-            _mijoz_saqlash()
-            _mijoz_sync_belgila('b', uid, order)
-            nusxa = dict(b)
-        asyncio.create_task(_admin_xb_holat(uid, order, nusxa))   # epaqa: admin xabarlarida «✅ To'lov keldi» / bron qolmasin
-        bosh = []
-        for x in (b.get('tovar') or []):
-            n = str(x.get('num') or '')
-            br = _BRON.get(n)
-            if br and br.get('order') == order and br.get('uid') == uid:
-                _BRON.pop(n, None)
-                bosh.append(n)
-        if bosh:
-            _bron_saqlash()
-        asyncio.get_event_loop().run_in_executor(None, _bekor_adminga, uid, b, bosh)
-        return web.json_response({'ok': True, 'holat': 'bekor'})
+        j, st = _buyurtma_bekor(uid, order, admin=False)
+        return web.json_response(j, status=st)
     except Exception as e:
         logger.error(f'buyurtma_bekor_endpoint: {e}')
         return web.json_response({'error': 'xato'}, status=500)
@@ -15835,9 +15865,12 @@ async def admin_buyurtma_endpoint(request):
         if check_init_data(str(form.get('initData') or '')) != ADMIN_ID:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         mid, order, amal = str(form.get('uid') or '').strip(), _order_ol(form.get('order')), str(form.get('amal') or '')
-        if not mid.isdigit() or not order or amal not in ('isbot', 'qabul', 'yop', 'arxiv', 'qaytar'):
+        if not mid.isdigit() or not order or amal not in ('isbot', 'qabul', 'yop', 'arxiv', 'qaytar', 'bekor'):
             return web.json_response({'error': 'parametr'}, status=400)
         mid = int(mid)
+        if amal == 'bekor':   # 5710: eski to'lanmagan buyurtma (masalan naqd + karta ikki marta) — faqat «kutilmoqda»
+            j, st = _buyurtma_bekor(mid, order, admin=True)
+            return web.json_response(j, status=st)
         if amal in ('arxiv', 'qaytar'):   # 4437: ✕ — «Arxiv»ga; HECH QACHON o'chirilmaydi, holat / mijoz / Store'ga tegilmaydi
             j = _buyurtma_arxiv(mid, order, amal == 'arxiv')
             return web.json_response(j, status=200 if j.get('ok') else 404)
