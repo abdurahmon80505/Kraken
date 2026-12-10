@@ -14683,6 +14683,10 @@ def _mijoz_saqlash():
 # SHEET_URL yoki API_KEY yo'q (sinov, mahalliy ishga tushirish) — sinxronlash umuman yurmaydi, faqat fayl.
 _MIJOZ_SYNC = set()           # navbat: ('t', uid) · ('b', uid, order)
 _MIJOZ_SYNC_RAD = {}          # 3641: Apps Script rad etgan kalitlar (log bir marta)
+# 5712: Apps Script eski koddan chiqib (buyurtmaYoz yo'q) navbat jim to'planib, Render qayta yonganda yo'qoldi (S2DBE5 «yopildi»,
+# SMMWKZ). Navbat shuncha vaqt bo'shamasa — adminga bitta ogohlantirish (bo'shagach yana qurollanadi). 0 — o'chiq.
+MIJOZ_SYNC_OGOH_S = int(os.environ.get('MIJOZ_SYNC_OGOH_S', '1800') or 0)
+_MIJOZ_SYNC_HOL = {'oxirgi': time.time(), 'ogoh': False}
 _MIJOZ_SYNC_QULF = threading.Lock()
 MIJOZ_SYNC_ORALIQ_S = 5
 
@@ -14898,9 +14902,25 @@ async def mijoz_sync_loop():
             await blok(mijoz_sheet_yuklash, 1)
         if _MIJOZ_SYNC:
             try:
-                await blok(_mijoz_sync_yubor)
+                if await blok(_mijoz_sync_yubor):
+                    _MIJOZ_SYNC_HOL['oxirgi'] = time.time()
             except Exception as e:
                 logger.error(f'mijoz sync: {type(e).__name__}')
+        _mijoz_sync_ogoh()
+
+
+def _mijoz_sync_ogoh():
+    """5712: navbat MIJOZ_SYNC_OGOH_S dan beri bo'shamayapti — adminga bir marta (fonda)."""
+    if not _MIJOZ_SYNC:
+        _MIJOZ_SYNC_HOL['oxirgi'], _MIJOZ_SYNC_HOL['ogoh'] = time.time(), False
+        return
+    if not MIJOZ_SYNC_OGOH_S or _MIJOZ_SYNC_HOL['ogoh'] or time.time() - _MIJOZ_SYNC_HOL['oxirgi'] < MIJOZ_SYNC_OGOH_S:
+        return
+    _MIJOZ_SYNC_HOL['ogoh'] = True
+    n = len(_MIJOZ_SYNC)
+    logger.error(f'mijoz sync: {n} ta yozuv {MIJOZ_SYNC_OGOH_S // 60} daq Sheets\'ga yetmayapti')
+    matn = f"⚠️ Sheets: {n} ta buyurtma yozuvi {MIJOZ_SYNC_OGOH_S // 60} daqiqadan beri yozilmayapti (Apps Script?)"
+    asyncio.get_event_loop().run_in_executor(None, lambda: _kk_tg('sendMessage', {'chat_id': ADMIN_ID, 'text': matn}, urinish=2))
 
 
 def _mijoz_ol(uid):
@@ -15869,6 +15889,8 @@ async def admin_buyurtma_endpoint(request):
         if check_init_data(str(form.get('initData') or '')) != ADMIN_ID:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         mid, order, amal = str(form.get('uid') or '').strip(), _order_ol(form.get('order')), str(form.get('amal') or '')
+        # 5712: jim=1 (faqat «yop») — mijozga xabar ham, Store sotuv yozuvi ham yo'q (allaqachon yopilgan buyurtmani qayta yopish)
+        jim = amal == 'yop' and str(form.get('jim') or '') == '1'
         if not mid.isdigit() or not order or amal not in ('isbot', 'qabul', 'yop', 'arxiv', 'qaytar', 'bekor'):
             return web.json_response({'error': 'parametr'}, status=400)
         mid = int(mid)
@@ -15910,13 +15932,13 @@ async def admin_buyurtma_endpoint(request):
                 natija = await blok(_buyurtma_mijozga, mid, b, 'yolda', havola, almash)
         else:
             kod, b = _buyurtma_yetkaz(mid, order, amal, 'admin')
-            if kod == 'ok':
+            if kod == 'ok' and not jim:
                 natija = await blok(_buyurtma_mijozga, mid, b, b.get('holat'))
         if kod == 'topilmadi':
             return web.json_response({'error': 'Topilmadi'}, status=404)
         if kod in ('bekor', 'erta') or (kod == 'eski' and amal == 'isbot'):
             return web.json_response({'error': kod, 'holat': b.get('holat')}, status=409)
-        if _tasdiqlangan(b):
+        if _tasdiqlangan(b) and not jim:
             asyncio.get_event_loop().run_in_executor(None, _sotuv_sheet_yoz, mid, b)
         if kod == 'ok' and b.get('holat') != oldin:   # epaqa: saytdan surilgan bosqich — Telegram'dagi admin xabarlarida ham
             asyncio.create_task(_admin_xb_holat(mid, order, b))
