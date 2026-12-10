@@ -89,7 +89,7 @@ async def sinov():
     tug = a1['reply_markup']['inline_keyboard']
     assert [t['callback_data'] for t in tug[0]] == ['cs:ok:5001', 'cs:yoq:5001'] and tug[1][0]['url'] == 'tg://user?id=5001'
     a2 = next(p for k, p in xabar.items() if 'Vali' in k)
-    assert '📞' not in a2['text'] and '🛒 savat_abc123' in a2['text']
+    assert '📞' not in a2['text'] and 'savat_abc123' not in a2['text'] and '№330 · Redmi · $120' in a2['text']   # 5713: kod emas — tarkib
     TG.clear()
     assert bot._chala_ish(t0 + bot.CHALA_S + 120) == 0 and not TG
     # ogohlantirilgan odam shu kuni qayta kirsa — yangi xabar yo'q

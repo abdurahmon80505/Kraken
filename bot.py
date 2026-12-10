@@ -12718,11 +12718,15 @@ async def buyurtma_yolda_soroq(chat_id, message_id, cq_data, xabar=None):
             matn = (f"🚚 <b>№{html_escape(order)} — yo'lga chiqaryapsizmi?</b>\n"
                     "🚕 taksi havolasi yoki 🧾 BTS cheki rasmini yuboring — mijozga «Yo'lga chiqdi» xabari bilan birga boradi.")
         matn += "\n↩️ Bir nechta buyurtma bo'lsa — chekni shu xabarga reply qilib yuboring."
+        klava = [[{'text': "⏭ O'tkazib yuborish", 'callback_data': f'bhy:skip:{uid}:{order}'},
+                  {'text': '↩️ Bekor', 'callback_data': f'bhy:yoq:{uid}:{order}'}]]
+        tel = str(b.get('tel') or '').strip()[:40]
+        if tel and (b.get('tur') or (b.get('joy') or {}).get('tur')) == 'yandex':   # 5713: Yandex Go'da qabul qiluvchi raqami — bir bosishda
+            klava.insert(0, [{'text': f'📋 {tel} — nusxalash', 'copy_text': {'text': tel}}])
         natija, j = await blok(_kk_tg, 'sendMessage', {
             'chat_id': chat_id, 'parse_mode': 'HTML', 'text': matn,
             'reply_parameters': {'message_id': message_id, 'allow_sending_without_reply': True},
-            'reply_markup': {'inline_keyboard': [[{'text': "⏭ O'tkazib yuborish", 'callback_data': f'bhy:skip:{uid}:{order}'},
-                                                  {'text': '↩️ Bekor', 'callback_data': f'bhy:yoq:{uid}:{order}'}]]}}, urinish=2)
+            'reply_markup': {'inline_keyboard': klava}}, urinish=2)
         if natija != 'yuborildi':
             logger.error(f'yolda soroq: №{order} — {natija}')
             return
@@ -13835,11 +13839,35 @@ def _chala_elon(num):
         return dict(_ELON_CACHE['by_num'].get(str(num)) or {})
 
 
-def _chala_narx(num):
+def _chala_narx(num, x=None):
+    """5713: savat havolasida kelishilgan narx bo'lsa — o'sha, aks holda Store narxi."""
+    try:
+        return float(((x or {}).get('narxlar') or {})[str(num)])
+    except Exception:
+        pass
     try:
         return float(str(_chala_elon(num).get('price', '') or '').strip())
     except Exception:
         return None
+
+
+def _chala_savat(x):
+    """5713 (Owner: «⏳ Chala qoldi · savat_…» — foydasiz): savat havolasi kodi → tarkib (nums) va kelishilgan narxlar
+    (Apps Script savatOl, API_KEY — bir martalik emas, faqat o'qish). → (nums, {num: narx}) | None (o'qilmadi / eskirgan)."""
+    p = str((x or {}).get('param') or '')
+    if not p.startswith('savat_'):
+        return None
+    r = _kk_sheet('savatOl', timeout=20, kod=p[6:])
+    if not (r and r.get('ok')):
+        return None
+    nums = [str(n) for n in (r.get('nums') or []) if re.fullmatch(r'\d{1,6}', str(n))][:10]
+    narx = {}
+    for n, v in (r.get('narxlar') or {}).items():
+        try:
+            narx[str(n)] = float((v or {}).get('narx'))
+        except Exception:
+            pass
+    return nums, narx
 
 
 def _chala_matn(uid, x):
@@ -13848,13 +13876,15 @@ def _chala_matn(uid, x):
     tel = x.get('tel') or _chala_tel(uid)
     if tel:
         q.append(f"📞 {html_escape(_tel_uz(tel) or tel)}")
+    jami = 0.0
     for n in x.get('nums') or []:
         e = _chala_elon(n)
         nom = str(e.get('nameUz') or e.get('name') or '').strip()
-        narx = str(e.get('price', '') or '').replace('.0', '')
-        q.append(f"📦 №{n}" + (f" · {html_escape(nom[:60])}" if nom else '') + (f" · ${html_escape(narx)}" if narx else ''))
-    if x.get('param', '').startswith('savat_'):
-        q.append(f"🛒 {html_escape(x['param'])}")
+        narx = _chala_narx(n, x)
+        jami = None if jami is None or narx is None else jami + narx
+        q.append(f"📦 №{n}" + (f" · {html_escape(nom[:60])}" if nom else '') + (f" · ${narx:g}" if narx is not None else ''))
+    if len(x.get('nums') or []) > 1 and jami:   # 5713: savat — jami
+        q.append(f"🛒 Jami: ${jami:g}")
     q.append(f"🕒 {_kk_vaqt(float(x.get('bosh') or time.time()))[-5:]}")
     return '\n'.join(q)
 
@@ -13893,10 +13923,18 @@ def _chala_ish(hozir=None):
                     _CHALA.pop(uid, None)
                     _chala_saqla()
             continue
+        sv = _chala_savat(x) if str(x.get('param') or '').startswith('savat_') else None
         with _CHALA_LOCK:   # band qilinadi — ikki marta ketmasin
             if _CHALA.get(uid) is not x or x.get('esl'):
                 continue
             x['esl'], x['esl_ts'] = 'x', hozir
+            if sv:   # 5713: savat tarkibi va kelishilgan narxlar — xabarda va «✅ Sotildi» da
+                x['nums'] = list(dict.fromkeys(list(x.get('nums') or []) + sv[0]))[-10:]
+                x['narxlar'] = sv[1]
+            if not x.get('nums'):   # 5713: tovarsiz (savat o'qilmadi) — Owner'ga foydasiz, yuborilmaydi
+                x['esl'] = '-'
+                _chala_saqla()
+                continue
             nusxa = dict(x)
         natija, j = _kk_tg('sendMessage', {'chat_id': ADMIN_ID, 'text': _chala_matn(uid, nusxa), 'parse_mode': 'HTML',
                                            'reply_markup': _chala_klava(uid, nusxa),
@@ -13947,7 +13985,7 @@ def _chala_sotuv(chat_id, uid, tel):
         x['tel'] = _tel_uz(tel) or str(tel or '')
         _chala_saqla()
         nusxa = dict(x)
-    tovar = [{'num': n, 'soni': 1, 'narx': _chala_narx(n), 'chegirma': 0} for n in nusxa['nums']]
+    tovar = [{'num': n, 'soni': 1, 'narx': _chala_narx(n, nusxa), 'chegirma': 0} for n in nusxa['nums']]
     data = json.dumps({'order': nusxa['order'], 'user_id': uid, 'nik': nusxa.get('nik') or '', 'tel': nusxa['tel'],
                        'tovar': tovar}, ensure_ascii=False)
     r = _kk_sheet('sotuvYoz', timeout=40, data=data)
@@ -15876,6 +15914,51 @@ async def admin_buyurtmalar_endpoint(request):
         return web.json_response({'error': 'xato'}, status=500)
 
 
+async def admin_tikla_endpoint(request):
+    """5713: yo'qolgan buyurtmani qayta yozish (Apps Script eski bo'lib Sheets'ga yetmagan, Render qayta yonganda xotiradan
+    o'chgan — №SMMWKZ). POST JSON {initData (FAQAT ADMIN_ID), uid, order, nums[], holat, tolov?, tur?, ism?, nik?, tel?, ts?}.
+    Mijozga ham, admin chatiga ham XABAR YO'Q. holat 'bekor' — bekor yozuvi (Ombor / e'lon soniga tegilmaydi);
+    tasdiqlangan holat — Store sotuv yozuvi (sotuvYoz → Ombor bir marta; order bo'yicha takror yozilmaydi).
+    Bor buyurtma qayta yozilmaydi (bor: true). Javob: {ok, bor, sotuv}."""
+    try:
+        d = await request.json()
+        if check_init_data(str(d.get('initData') or '')) != ADMIN_ID:
+            return web.json_response({'error': 'Faqat admin'}, status=401)
+        mid, order, holat = str(d.get('uid') or '').strip(), _order_ol(d.get('order')), str(d.get('holat') or '')
+        nums = [str(n) for n in (d.get('nums') or []) if str(n).isdigit()]
+        if not mid.isdigit() or not order or not nums or holat not in ('bekor', 'kutilmoqda') + _HOLAT_TASDIQ:
+            return web.json_response({'error': 'parametr'}, status=400)
+        mid = int(mid)
+        tovar = await blok(_mijoz_tovarlar, nums[0], nums[1:])
+        if len(tovar) != len(nums):
+            return web.json_response({'error': "e'lon topilmadi"}, status=404)
+        jami = None if any(x['narx'] is None for x in tovar) else round(sum(x['narx'] * x['soni'] for x in tovar), 2)
+        ts = float(d.get('ts') or time.time())
+        with _MIJOZ_LOCK:
+            m = _mijoz_ochiq(mid)
+            b = next((x for x in m['buyurtma'] if x.get('order') == order), None)
+            bor = bool(b)
+            if not b:
+                b = {'order': order, 'ts': ts, 'holat': holat, 'holat_ts': time.time(), 'tovar': tovar, 'jami': jami,
+                     'tur': str(d.get('tur') or '') if d.get('tur') in _BUYURTMA_TUR else '',
+                     'ism': str(d.get('ism') or '')[:60], 'tel': str(d.get('tel') or '')[:30], 'til': '',
+                     'nik': re.sub(r'[^\w.]', '', str(d.get('nik') or ''))[:40], 'joy': {},
+                     'admin_xabar': time.strftime('%H:%M'), 'tolov': 'naqd' if d.get('tolov') == 'naqd' else '', 'tikla': 1}
+                if holat == 'bekor':
+                    b['bekor_ts'] = b['holat_ts']
+                m['buyurtma'].insert(0, b)
+                m['buyurtma'].sort(key=lambda x: -(x.get('ts') or 0))
+                del m['buyurtma'][MIJOZ_BUYURTMA_MAX:]
+                _mijoz_saqlash()
+                _mijoz_sync_belgila('b', mid, order)
+            b = dict(b)
+        sotuv = await blok(_sotuv_sheet_yoz, mid, b) if _tasdiqlangan(b) else None
+        return web.json_response({'ok': True, 'bor': bor, 'holat': b.get('holat'), 'sotuv': sotuv})
+    except Exception as e:
+        logger.error(f'admin_tikla: {type(e).__name__}')
+        return web.json_response({'error': 'xato'}, status=500)
+
+
 async def admin_buyurtma_endpoint(request):
     """3288: admin saytdan bosqichni suradi. multipart: initData (FAQAT ADMIN_ID), uid, order, amal —
     'isbot' (rasm — JPEG ≤ 900 KB, yoki havola — https) → «yolda», mijozga rasm / havola bilan xabar ·
@@ -16765,6 +16848,7 @@ async def main():
     app.router.add_post('/isbot_rasm', isbot_rasm_endpoint)           # 3288: yetkazish isboti rasmi (egasi / admin)
     app.router.add_post('/admin_buyurtmalar', admin_buyurtmalar_endpoint)   # 3288: admin — buyurtmalar ro'yxati
     app.router.add_post('/admin_buyurtma', admin_buyurtma_endpoint)   # 3288: admin — isbot · qabul · yopish
+    app.router.add_post('/admin_tikla', admin_tikla_endpoint)         # 5713: yo'qolgan buyurtma — jim qayta yozish
     app.router.add_post('/admin_buyurtma_tahrir', admin_buyurtma_tahrir_endpoint)   # 3306: admin — tarkib / dona / narx
     app.router.add_post('/veb_kirish', veb_kirish_endpoint)       # 4841: brauzerda Telegram orqali kirish
     app.router.add_post('/tg_login', tg_login_endpoint)           # 4429: brauzerda Telegram Login Widget (imzo → tok)
