@@ -26,6 +26,11 @@ class R:
 bot.req._asl.post = lambda url, **kw: boy.append((url.rsplit('/', 1)[-1], kw.get('json'))) or R()
 
 bot._TC_JOY['h'] = {'klon': {'id': -100123, 'm': {'telefon': 5}}}
+# 5707: sukut — kanal posti bor e'lon ham kanal_rich bilan (richtext + tugmalar)
+assert bot.tashco_namuna('223') == (88, 'telefon', '') and not ketdi and boy[-1][0] == 'sendRichMessage', (ketdi, boy)
+assert bot.tashco_ish_shakl('223', {'num': '223'}, 'telefon') is None   # Jasurga kanal posti emas — NUSXA'dagi rich post
+boy.clear()
+bot.TASHCO_KANAL_FORWARD = True   # eski yo'l (4815) — faqat sozlama bilan
 mid, kalit, xato = bot.tashco_namuna('223')
 assert (mid, kalit, xato) == (77, 'telefon', ''), (mid, kalit, xato)
 assert ketdi == [('forwardMessage', {'chat_id': -100123, 'message_thread_id': 5, 'from_chat_id': '@nuqta_tech_mobile',
