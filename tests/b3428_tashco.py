@@ -103,6 +103,12 @@ bot._ELON_CACHE['by_num'] = {'15': by['15'], '12': by['12']}
 bot._ELON_CACHE['models'] = models
 bot._ELON_CACHE['time'] = time.time()
 bot._TC_JOY['h'] = bot._tc_sukut()
+# 5707: sukut — kanal posti bo'lsa ham richtext (sendRichMessage), forward emas
+assert not bot.TASHCO_KANAL_FORWARD
+mid, usul, kalit, xato = bot.tashco_yubor('15')
+assert (mid, usul, kalit) == (77, 'b', 'aksessuar'), (mid, usul, kalit, xato)
+assert so_rov[-1][0] == 'sendRichMessage' and so_rov[-1][1]['message_thread_id'] == 917420, so_rov[-1]
+bot.TASHCO_KANAL_FORWARD = True   # eski yo'l (4815) — faqat sozlama bilan
 mid, usul, kalit, xato = bot.tashco_yubor('15')
 assert (mid, usul, kalit) == (77, 'f', 'aksessuar'), (mid, usul, kalit, xato)
 usl, j = so_rov[-1]

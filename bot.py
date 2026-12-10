@@ -9096,6 +9096,9 @@ TASHCO_NOM = {k: n for k, n, _, _ in TASHCO_BOLIMLAR}
 TASHCO_THREAD = {k: t for k, _, _, t in TASHCO_BOLIMLAR}
 TASHCO_HAFTA = 7 * 86400        # bir e'lon — haftada ko'pi bilan bir marta
 TASHCO_ORALIQ = 30 * 60         # ikki jonli yuborish orasi kamida (guruh qoidasini buzmaslik)
+# 5707: kanal posti forward qilinsa (albom / kollaj) TashComp'da rasm(lar) bo'lib, richtext va tugmalarsiz ketardi (4815 dan).
+# Sukut — har doim kanal_rich (richtext + inline tugmalar): bot — o'zi, Jasur — NUSXA guruhdagi shu postni forward qiladi.
+TASHCO_KANAL_FORWARD = os.environ.get('TASHCO_KANAL_FORWARD', '').strip() == '1'
 TASHCO_YON = {'foto': 'camera', 'telefon': 'mobile', 'aksessuar': 'mobile'}   # bo'lim → kanal yo'nalishi (boshqasi — pc)
 # 3428 (Owner 2026-11-11 23:10): bot TashkentComp'ga qo'shilmaydi — e'lonni Jasur (foydalanuvchi akkaunti) yuboradi.
 #   Bot — «miya»: navbatdan bitta ISH qo'yadi (h['ish']); Jasur kompyuterdagi skript (BOSHQARUV/claude_userbot/tashco.mjs)
@@ -9312,8 +9315,9 @@ def _tc_rich(chat, thread, elon, models, kalit):
 
 
 def _tc_post_yubor(chat, thread, elon, models, kalit):
-    """4815: kanal posti bor — forward; yo'q — _tc_rich (kanal posti yasovchisi). (mid, 'f'|'b', xato)."""
-    post = _tc_post_tanla(elon, kalit)
+    """4815: kanal posti bor — forward; yo'q — _tc_rich (kanal posti yasovchisi). (mid, 'f'|'b', xato).
+    5707: sukut — har doim _tc_rich (richtext + inline tugmalar); kanal postini forward — faqat TASHCO_KANAL_FORWARD=1."""
+    post = _tc_post_tanla(elon, kalit) if TASHCO_KANAL_FORWARD else None
     if not post:
         mid, xato = _tc_rich(chat, thread, elon, models, kalit)
         return mid, 'b', xato
@@ -9775,7 +9779,7 @@ def _tc_tg_html(rich, chegara=1024):
 def tashco_ish_shakl(num, elon, kalit, post=None):
     """Jasurga beriladigan ish — qaysi postni qayerga forward qilish (Jasur matn yig'maydi). Yagona joy: tashco_ish_ber va
     4806.3 ko'rinishi (/tashco_kor). post — (chat, mid); berilmasa kanal posti. Yo'q — None. Hech narsa yozmaydi."""
-    post = post or _tc_post_tanla(elon, kalit)
+    post = post or (_tc_post_tanla(elon, kalit) if TASHCO_KANAL_FORWARD else None)   # 5707
     if not post:
         return None
     return {'num': int(num), 'nishon': TASHCO_NISHON, 'thread': TASHCO_THREAD[kalit], 'bolim': TASHCO_NOM[kalit],
