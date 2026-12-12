@@ -2200,6 +2200,8 @@ def belgi_src(elon):
 #   «Kanal» tugmalari olib tashlandi. 3191 (Owner 2026-10-26): ikkala kanal — tugmada (2-qatorda, danger); tugmalar har biri
 #   o'z qatorida (🛒 Sotib olish / 🛍 Boshqa e'lonlar). Ranglar Owner namunasidan: primary / success / danger.
 #   4816: tanlanmagan muqobil variantlar (POST_SHABLON 1/3, POST_TUGMA 2, POST_NARX 1–5) olib tashlandi — git tarixida.
+#   4863 (Owner #3033 / #3054, 2026-12-12): «🛍 Boshqa e'lonlar» → «🌐 Saytimiz», «Sotib olish» kabi to'liq rangli (primary);
+#   Store emas — bosh sahifa (landing): startapp=bosh (sayt 13-boshlash.js → 30-landing.js). Faqat yangi postlarda (rich HTML).
 YON_EMOJI = {'mobile': '📱', 'pc': '💻', 'camera': '📷'}
 
 
@@ -2213,7 +2215,7 @@ def post_oxiri(sahifa, yonalish):
     aloqa = (f'<p>📞 <a href="tel:{tel_href}">{html_escape(ALOQA_TEL)}</a><br/>📩 @{ADMIN_USERNAME}'
              + '</p>')
     sotib = f'<tg-button type="url" style="primary" url="https://t.me/{BOT_USERNAME}?startapp={sahifa}">🛒 Sotib olish</tg-button>'
-    boshqa = f'<tg-button type="url" style="success" url="https://t.me/{BOT_USERNAME}?startapp=home">🛍 Boshqa e\'lonlar</tg-button>'
+    boshqa = f'<tg-button type="url" style="primary" url="https://t.me/{BOT_USERNAME}?startapp=bosh">🌐 Saytimiz</tg-button>'
     qator = lambda *t: '<tg-button-row>' + ''.join(t) + '</tg-button-row>'
     tugmalar = qator(sotib) + qator(boshqa) + qator(
         *(f'<tg-button type="url" style="danger" url="https://t.me/{u}">{html_escape(n)}</tg-button>' for n, u in (yon, yangi)))
@@ -11222,8 +11224,27 @@ def _share_result(num, elon, model):
     }
 
 
-def save_prepared_share(uid, num):
-    """Telegram'da tayyor xabarni saqlaydi. (id, '') yoki (None, sabab) qaytaradi."""
+def _init_data_eski_botdanmi(init_data):
+    """4863 (Owner #3020 «Ulashish ishlamaydi»): Mini App eski bot orqali ochilgan bo'lsa (eski kanal postlari, eski havolalar),
+    initData ESKI_BOT_TOKEN bilan imzolangan. Tayyor xabar (savePreparedInlineMessage) faqat O'SHA bot uchun amal qiladi —
+    yangi bot nomidan saqlangan id'ni eski botning Mini App'idagi shareMessage topa olmaydi (oyna ochilmaydi)."""
+    try:
+        if not ESKI_BOT_TOKEN:
+            return False
+        got = dict(urllib.parse.parse_qsl(str(init_data or ''), keep_blank_values=True))
+        h = got.pop('hash', '')
+        if not h:
+            return False
+        check = '\n'.join(f'{k}={v}' for k, v in sorted(got.items()))
+        secret = hmac.new(b'WebAppData', ESKI_BOT_TOKEN.encode(), hashlib.sha256).digest()
+        return hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), h)
+    except Exception:
+        return False
+
+
+def save_prepared_share(uid, num, eski_bot=False):
+    """Telegram'da tayyor xabarni saqlaydi. (id, '') yoki (None, sabab) qaytaradi.
+    4863: eski_bot — Mini App eski bot orqali ochilgan; xabar o'sha bot nomidan saqlanadi."""
     elon, models = elon_cache_get(num)         # G10.3: xotiradan (tez), yo'q bo'lsa Sheets
     if not elon:
         return None, 'topilmadi'
@@ -11233,7 +11254,8 @@ def save_prepared_share(uid, num):
     if not natija:
         return None, 'rasmsiz'
     try:
-        r = req.post(f'{TG_API}/savePreparedInlineMessage', json={
+        api = f'https://api.telegram.org/bot{ESKI_BOT_TOKEN}' if (eski_bot and ESKI_BOT_TOKEN) else TG_API
+        r = req.post(f'{api}/savePreparedInlineMessage', json={
             'user_id': uid,
             'result': natija,
             'allow_user_chats': True,
@@ -11270,7 +11292,8 @@ async def share_endpoint(request):
         if _nums_oqi(data, num) is None:   # BUGUN224: savat raqamlari — faqat tekshiruv (bu yerda ishlatilmaydi)
             return web.json_response({'error': 'Nomer notogri'}, status=400)
         loop = asyncio.get_event_loop()
-        mid, sabab = await loop.run_in_executor(None, save_prepared_share, uid, num)
+        eski = _init_data_eski_botdanmi(data.get('initData', ''))
+        mid, sabab = await loop.run_in_executor(None, save_prepared_share, uid, num, eski)
         if not mid:
             return web.json_response({'error': sabab}, status=502)
         return web.json_response({'ok': True, 'id': mid})
