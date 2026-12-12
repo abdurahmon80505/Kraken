@@ -15297,7 +15297,7 @@ async def mijoz_holat_endpoint(request):
     BUGUN271: raqam to'liq ('tel') + eski 'niqob' (moslik); uid faqat imzodan — boshqa odamning raqami kelmaydi. Ism, joy YO'Q."""
     try:
         data = await request.json()
-        uid = check_init_data(data.get('initData', ''))
+        uid = sorov_uid(data)   # 4863 (Owner #3000): brauzerda Telegram orqali kirgan mijoz — vebTok; o'z buyurtmalari saytda
         if not uid:
             return web.json_response({'error': 'Imzo notogri'}, status=401)
         with _MIJOZ_LOCK:
