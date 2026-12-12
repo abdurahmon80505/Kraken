@@ -16278,7 +16278,7 @@ async def buyurtma_qabul_endpoint(request):
     Takror bosish — zarari yo'q. Adminga fonda «📦 Mijoz qabul qildi»."""
     try:
         data = await request.json()
-        uid = check_init_data(data.get('initData', ''))
+        uid = sorov_uid(data)   # 4866: Mini App initData yoki brauzer vebTok (sayt «Xaridlar sizga yoqdimi?» oynasi)
         if not uid:
             return web.json_response({'error': 'Imzo notogri'}, status=401)
         order = _order_ol(data.get('order'))
@@ -16303,7 +16303,7 @@ async def buyurtma_sharh_endpoint(request):
     Bitta buyurtmaga bitta sharh (takror — eskisi qoladi). Adminga fonda moderatsiya xabari (3262)."""
     try:
         data = await request.json()
-        uid = check_init_data(data.get('initData', ''))
+        uid = sorov_uid(data)   # 4866: Mini App initData yoki brauzer vebTok (sayt «Xaridlar sizga yoqdimi?» oynasi)
         if not uid:
             return web.json_response({'error': 'Imzo notogri'}, status=401)
         order = _order_ol(data.get('order'))
