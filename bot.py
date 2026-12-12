@@ -14847,7 +14847,17 @@ async def buyurtma_endpoint(request):
                 ikkinchi = {'id': uid, 'ism': ism,
                             'username': (sorov_user(data) or {}).get('username', '')}
                 loop.run_in_executor(None, _bron_ogoh_yubor, bn, ikkinchi, f"buyurtma berdi (№{order})")
-        return web.json_response({'ok': True, 'xabar': yetdi, 'ck': _chek_imzo(order), **({'sinov': True} if sinov else {})})   # 3397: to'lov sahifasi kaliti
+        # 4863 S7: yakuniy summa — SERVER yozuvidan (mijoz keshidagi narx emas); sayt to'lov havolasini shu bilan quradi
+        def _yakun_summa():
+            with _MIJOZ_LOCK:
+                _yb = next((x for x in _chek_buyurtmalar(uid) if x.get('order') == order), None)
+                return _chek_summa(dict(_yb)) if _yb else (None, None, None)
+        try:
+            _usd, _som, _ = await loop.run_in_executor(None, _yakun_summa)
+        except Exception:
+            _usd, _som = None, None
+        _sm = {'usd': _usd, 'som': _som} if _usd is not None else {}
+        return web.json_response({'ok': True, 'xabar': yetdi, 'ck': _chek_imzo(order), **_sm, **({'sinov': True} if sinov else {})})   # 3397: to'lov sahifasi kaliti
     except Exception as e:
         logger.error(f'buyurtma_endpoint: {e}')
         return web.json_response({'error': str(e)}, status=500)
