@@ -9109,6 +9109,11 @@ TASHCO_YON = {'foto': 'camera', 'telefon': 'mobile', 'aksessuar': 'mobile'}   # 
 TASHCO_KUN_MAX = 5
 TASHCO_ISH_KUT = 60 * 60          # Jasur 1 soatda olmasa — ish bekor (kompyuter o'chiq)
 TASHCO_ISH_BERILDI = 2 * 3600     # oldi-yu natija qaytarmadi — yuborilgan deb hisoblanadi (qayta yubormaslik — spam emas)
+# 5476 (Owner 2026-12-12): Jasur «🏷 TashComp'ga» belgili e'lonlarni Telegram REJALASHTIRILGAN xabar (schedule_date) qilib oldindan
+#   qo'yadi — kompyuter o'chiq bo'lsa ham chiqadi. Necha kun oldinga — holatda 'rk' (sukut 2, ko'pi 3, 0 — o'chiq; /tashco reja+ / reja-).
+TASHCO_REJA_KUN = 2
+TASHCO_REJA_MAX = 3
+TASHCO_REJA_KECH = 10 * 60        # eng yaqin reja vaqti — hozirdan kamida 10 daqiqa keyin
 _TC_MONITOR = ('monitor', 'монитор')
 _TC_NOUT = ('noutbuk', 'laptop', 'ноутбук', 'macbook', 'notebook', 'thinkpad', 'chromebook')
 _TC_PERIF = ('keyboard', 'mouse', 'mousepad', 'headphones', 'hub')
@@ -9124,7 +9129,8 @@ def tashco_link(mid):
 def _tc_sukut():
     return {'yoq': False, 'korildi': False, 'pauza': False, 'kun': 5, 'bosh': 9, 'oxir': 21,
             'b': {k: {'on': 1, 'n': 0} for k in TASHCO_NOM},
-            'log': {}, 'oxirgi': [], 'klon': {}, 'kunlik': {}, 'sinov': {}, 'ish': {}, 'w': {}}
+            'log': {}, 'oxirgi': [], 'klon': {}, 'kunlik': {}, 'sinov': {}, 'ish': {}, 'w': {},
+            'rk': TASHCO_REJA_KUN, 'reja': {}}
 
 
 def _tc_tozala(h):
@@ -9134,7 +9140,7 @@ def _tc_tozala(h):
         return s
     for k in ('yoq', 'korildi', 'pauza'):
         s[k] = bool(h.get(k))
-    for k, a, b in (('kun', 1, TASHCO_KUN_MAX), ('bosh', 0, 23), ('oxir', 1, 24)):
+    for k, a, b in (('kun', 1, TASHCO_KUN_MAX), ('bosh', 0, 23), ('oxir', 1, 24), ('rk', 0, TASHCO_REJA_MAX)):
         try:
             s[k] = min(b, max(a, int(h.get(k, s[k]))))
         except (TypeError, ValueError):
@@ -9151,6 +9157,9 @@ def _tc_tozala(h):
     for k in ('klon', 'kunlik', 'sinov', 'ish', 'w'):
         if isinstance(h.get(k), dict):
             s[k] = h[k]
+    if isinstance(h.get('reja'), dict):   # 5476: {num: {t, k, h: 'b'|'ok', bt, mid}}
+        s['reja'] = {str(n): r for n, r in h['reja'].items()
+                     if str(n).isdigit() and isinstance(r, dict) and isinstance(r.get('t'), (int, float)) and r.get('k') in TASHCO_NOM}
     return s
 
 
@@ -9170,6 +9179,7 @@ def tashco_yukla():
     with _tc_qulf:
         _TC_JOY['h'] = _tc_tozala(h)
         _TC_JOY['yuklandi'] = True
+        _TC_JOY['reja_kerak'] = True   # 5476: bot qayta ishga tushdi — Jasur rejani bir tekshirsin
     logger.info(f"tashco: holat yuklandi ({'yoqiq' if _TC_JOY['h']['yoq'] else 'oʻchiq'}, "
                 f"{'klon bor' if _TC_JOY['h']['klon'].get('id') else 'klon yoʻq'})")
     return True
@@ -9382,7 +9392,7 @@ def tashco_navbat(h, by_num=None):
     out = {k: [] for k in TASHCO_NOM}
     for num, e in by_num.items():
         k = tashco_bolim(e)
-        if not k or not str(num).isdigit() or elon_status(e) != 'active':
+        if not k or not str(num).isdigit() or elon_status(e) != 'active' or str(num) in (h.get('reja') or {}):
             continue
         ts = float(h['log'].get(str(num), 0) or 0)
         if hozir - ts < TASHCO_HAFTA:
@@ -9446,6 +9456,199 @@ def _tc_ish_eskir(h):
     return True
 
 
+def _tc_kun0(ts):
+    """5476: ts kunining Toshkent yarim tuni (epoch)."""
+    return int((ts + 5 * 3600) // 86400 * 86400 - 5 * 3600)
+
+
+def _tc_reja_bugun(h, hozir=None):
+    """5476: bugun (Toshkent) rejada turgan, hali chiqmaganlar — [(t, num, k)]."""
+    hozir = hozir or time.time()
+    k0 = _tc_kun0(hozir)
+    return sorted((int(r['t']), n, r['k']) for n, r in (h.get('reja') or {}).items()
+                  if k0 <= r['t'] < k0 + 86400 and r['t'] > hozir)
+
+
+def _tc_reja_rejala(h, band, hozir, navbat):
+    """5476: keyingi h['rk'] kunga (bugun ham) bo'sh slotlarga e'lon tanlash — [(t, num, k)]. Har kuni ko'pi h['kun'] ta
+    (bugun yuborilganlar, Telegram'dagi rejadagilar `band` va h['reja'] ham hisob), bo'lim kunlik chegarasi, har qanday
+    ikki yuborish orasi ≥ TASHCO_ORALIQ, eng yaqini hozirdan ≥ TASHCO_REJA_KECH. Hech narsa yozmaydi."""
+    rk = int(h.get('rk') or 0)
+    if rk <= 0:
+        return []
+    nav = {k: list(v) for k, v in navbat.items()}
+    reja = h.get('reja') or {}
+    tlar = {int(t) for t in band} | {int(r['t']) for r in reja.values()}
+    hamma = sorted(tlar | {int(x[0]) for x in h['oxirgi']})
+    kb = _tc_bugun(h)
+    k0 = _tc_kun0(hozir)
+    out = []
+    for d in range(rk):
+        kun0 = k0 + d * 86400
+        soni = sum(1 for t in tlar if kun0 <= t < kun0 + 86400) + (int(kb.get('s', 0)) if d == 0 else 0)
+        bs = dict(kb.get('b') or {}) if d == 0 else {}
+        for r in reja.values():
+            if kun0 <= r['t'] < kun0 + 86400:
+                bs[r['k']] = bs.get(r['k'], 0) + 1
+        chek = kun0 + h['oxir'] * 3600
+        for sl in _tc_slotlar(h):
+            if soni >= h['kun']:
+                break
+            t = int(kun0 + sl)
+            if t < hozir + TASHCO_REJA_KECH:
+                continue
+            while True:
+                yaqin = [u for u in hamma if abs(u - t) < TASHCO_ORALIQ]
+                if not yaqin:
+                    break
+                t = max(yaqin) + TASHCO_ORALIQ
+            if t >= chek:
+                continue
+            eng = None
+            for k in TASHCO_NOM:
+                s = h['b'][k]
+                if not s['on'] or not nav.get(k) or (s['n'] and bs.get(k, 0) >= s['n']):
+                    continue
+                kalit = (bs.get(k, 0), nav[k][0][0], nav[k][0][1])
+                if eng is None or kalit < eng[0]:
+                    eng = (kalit, k)
+            if not eng:
+                return out
+            k = eng[1]
+            num = nav[k].pop(0)[2]
+            out.append((t, num, k))
+            soni += 1
+            bs[k] = bs.get(k, 0) + 1
+            hamma = sorted(hamma + [t])
+    return out
+
+
+def tashco_reja_ber(band=None):
+    """5476: Jasur so'rovi — oldindan rejalashtirish. band — Jasur TashComp'da ko'rgan rejadagi xabarlar vaqti (epoch).
+    → {ok, reja: [ish + vaqt], ochir: [{num, mid}]} (ochir — endi faol emas / belgi olingan / pauza)."""
+    if not tashco_yukla():
+        return {'ok': False, 'xato': 'holat yuklanmadi'}
+    h = _TC_JOY['h']
+    by_num, _m = elon_cache_hammasi()
+    hozir = time.time()
+    band = [int(x) for x in (band or []) if isinstance(x, (int, float)) and x > hozir]
+    with _tc_qulf:
+        _TC_JOY['reja_kerak'] = False
+        _TC_JOY['jasur_ts'] = hozir
+        reja = h.setdefault('reja', {})
+        ochir = []
+        for num, r in reja.items():
+            if r.get('h') != 'ok' or not r.get('mid') or r['t'] <= hozir + 60:
+                continue
+            e = by_num.get(num)
+            if h.get('pauza') or not e or elon_status(e) != 'active' or tashco_bolim(e) != r['k']:
+                ochir.append({'num': int(num), 'mid': int(r['mid'])})
+        tanlov = []
+        if h.get('rk') and h['korildi'] and not h.get('pauza'):
+            tanlov = _tc_reja_rejala(h, band, hozir, tashco_navbat(h, by_num))
+            for t, num, k in tanlov:
+                reja[num] = {'t': int(t), 'k': k, 'h': 'b', 'bt': int(hozir), 'l0': int(h['log'].get(num, 0) or 0)}
+    if tanlov:
+        tashco_saqla()
+    ishlar, xatolar = [], []
+    for t, num, k in tanlov:
+        elon, models = elon_cache_get(num)
+        ish = tashco_ish_shakl(num, elon, k) if elon else None
+        xato = "e'lon topilmadi"
+        if elon and not ish:
+            post, xato = _tc_jasurga_post(elon, models, k, h)
+            ish = tashco_ish_shakl(num, elon, k, post) if post else None
+        if ish:
+            ishlar.append(dict(ish, vaqt=int(t)))
+        else:
+            xatolar.append(f'№{num}: {str(xato)[:80]}')
+            with _tc_qulf:
+                reja.pop(num, None)
+    if xatolar:
+        with _tc_qulf:
+            _TC_JOY['izoh'] = "⚠️ Rejaga qo'yilmadi — " + '; '.join(xatolar)[:300]
+        tashco_saqla()
+    if ishlar or ochir:
+        logger.info(f'tashco reja: {len(ishlar)} ta Jasurga, {len(ochir)} ta o‘chirish')
+    return {'ok': True, 'reja': ishlar, 'ochir': ochir, 'nishon': TASHCO_NISHON}
+
+
+def tashco_reja_natija(natija=None, ochirildi=None):
+    """5476: Jasur rejalashtirdi — natija [{num, mid, xato}], ochirildi [num]."""
+    if not tashco_yukla():
+        return {'ok': False, 'xato': 'holat yuklanmadi'}
+    h = _TC_JOY['h']
+    xato, soni = [], 0
+    with _tc_qulf:
+        reja = h.setdefault('reja', {})
+        for n in natija or []:
+            if not isinstance(n, dict):
+                continue
+            num = str(n.get('num', ''))
+            r = reja.get(num)
+            if not r or r.get('h') != 'b':
+                continue
+            mid = n.get('mid')
+            if str(mid or '').isdigit() and int(mid) > 0:
+                r['h'], r['mid'] = 'ok', int(mid)
+                h['log'][num] = int(r['t'])   # haftalik chegara — chiqish vaqtidan
+                soni += 1
+            else:
+                reja.pop(num, None)
+                h['log'][num] = int(time.time() - TASHCO_HAFTA + 86400)   # bugun qayta urinilmaydi
+                xato.append(f"№{num}: {str(n.get('xato', ''))[:80]}")
+        for num in ochirildi or []:
+            r = reja.pop(str(num), None)
+            if r:
+                if r.get('l0'):
+                    h['log'][str(num)] = int(r['l0'])
+                else:
+                    h['log'].pop(str(num), None)
+        if soni:
+            _TC_JOY['izoh'] = f'🗓 Rejaga qo‘yildi: {soni} ta'
+    tashco_saqla()
+    if xato:
+        logger.warning('tashco reja: ' + '; '.join(xato)[:300])
+        send_msg(ADMIN_ID, "⚠️ TashkentComp rejasi — qo'yilmadi:\n" + html_escape('\n'.join(xato)[:600]))
+    return {'ok': True}
+
+
+def _tc_reja_tick(h, by_num):
+    """5476 (har daqiqa): chiqqan rejadagilar → «oxirgi» va kunlik hisob; natijasiz qolgan → qo'yilgan deb; yangi kun yoki
+    rejadagi e'lon sotilgan / belgisi olingan bo'lsa — Jasurga «reja» (reja_kerak). True — holat o'zgardi."""
+    from datetime import datetime, timezone, timedelta
+    hozir = time.time()
+    ozg = False
+    reja = h.get('reja') or {}
+    for num, r in list(reja.items()):
+        if r.get('h') == 'b' and hozir - float(r.get('bt') or 0) >= TASHCO_ISH_BERILDI:
+            r['h'], r['mid'] = 'ok', 0   # Jasur natija qaytarmadi — qo'yilgan bo'lishi mumkin, qayta qo'yilmaydi
+            h['log'][num] = int(r['t'])
+            ozg = True
+        if r.get('h') == 'ok' and r['t'] <= hozir:
+            h['oxirgi'] = (h['oxirgi'] + [[int(r['t']), int(num), r['k'], 0, 'r']])[-10:]
+            if _tc_kun0(r['t']) == _tc_kun0(hozir):
+                kb = _tc_bugun(h)
+                kb['s'] = kb.get('s', 0) + 1
+                kb['b'][r['k']] = kb['b'].get(r['k'], 0) + 1
+            reja.pop(num, None)
+            ozg = True
+    if not h.get('rk'):
+        return ozg
+    sana = datetime.now(timezone(timedelta(hours=5))).strftime('%Y-%m-%d')
+    if _TC_JOY.get('reja_sana') != sana:
+        _TC_JOY['reja_sana'] = sana
+        _TC_JOY['reja_kerak'] = True
+    elif hozir - _TC_JOY.get('reja_tek', 0) >= 600:
+        _TC_JOY['reja_tek'] = hozir
+        for num, r in reja.items():
+            e = by_num.get(num)
+            if r.get('h') == 'ok' and r.get('mid') and (not e or elon_status(e) != 'active' or tashco_bolim(e) != r['k']):
+                _TC_JOY['reja_kerak'] = True
+                break
+    return ozg
+
+
 def _tc_keyingi_vaqt(h):
     """Avtomatda keyingi yuborish soati «15:00» / «tugadi» / ''."""
     kb = _tc_bugun(h)
@@ -9472,9 +9675,11 @@ def tashco_tick():
     if _TC_JOY['iflos']:
         tashco_saqla()
     ozg = False
+    by_num, _m = elon_cache_hammasi()
     with _tc_qulf:
         h = _TC_JOY['h']
         ozg = _tc_ish_eskir(h)
+        ozg = _tc_reja_tick(h, by_num) or ozg   # 5476
         tanlov = None
         if TASHCO_AVTO and h['yoq'] and h['korildi'] and not h.get('ish'):   # 3452: avto o'chiq
             kb = _tc_bugun(h)
@@ -9523,6 +9728,7 @@ TASHCO_YORDAM = ("<b>/tashco</b> — holat\n"
                  "<code>/tashco yoq</code> — yoqish / to'xtatish\n"
                  "<code>/tashco kun+</code> · <code>kun-</code> · <code>bosh+</code> · <code>bosh-</code> · "
                  "<code>oxir+</code> · <code>oxir-</code> — jadval\n"
+                 "<code>/tashco reja+</code> · <code>reja-</code> — necha kun oldindan rejalash (0–3)\n"
                  "<code>/tashco b:telefon:on</code> · <code>b:telefon:+</code> · <code>b:telefon:-</code> — "
                  "bo'lim (yoqish, kuniga)\n"
                  "<code>/tashco sinov</code> — klon guruhga sinov")
@@ -9539,6 +9745,8 @@ def tashco_holat_matn(h):
          f"Bugun: {kb['s']} / {h['kun']}" + (' · bugungisi tugadi' if ky == 'tugadi' else
                                               f' · keyingisi ≈ {ky}' if ky else ''),
          f"Jadval: {h['bosh']:02d}:00 – {h['oxir']:02d}:00"]
+    rj = sorted(r['t'] for r in (h.get('reja') or {}).values())
+    q.append(f"🗓 Oldindan: {h.get('rk', 0)} kun · rejada {len(rj)} ta" + (f' · keyingisi {_tc_vaqt(rj[0])}' if rj else ''))
     ish = h.get('ish') or {}
     if ish.get('num'):
         q.append(f"⏳ №{ish['num']} ({TASHCO_NOM.get(ish.get('k'), '')}) — Jasur " +
@@ -9555,7 +9763,7 @@ def tashco_holat_matn(h):
     if h['oxirgi']:
         q.append('\nOxirgi:')
         for ts, num, k, mid, u in reversed(h['oxirgi'][-3:]):
-            q.append(f"{_tc_vaqt(ts)} — №{num} {TASHCO_NOM.get(k, '')} {'🔁' if u == 'f' else '🤖'}"
+            q.append(f"{_tc_vaqt(ts)} — №{num} {TASHCO_NOM.get(k, '')} {'🔁' if u == 'f' else '🗓' if u == 'r' else '🤖'}"
                      + (f' · <a href="{tashco_link(mid)}">ochish</a>' if mid else ''))
     izoh = (_TC_JOY['izoh'] + ('\n⚠️ Sozlama jadvalga saqlanmadi — bot qayta urinadi' if _TC_JOY['iflos'] else '')).strip()
     if izoh:
@@ -9623,6 +9831,7 @@ def _tc_amal(amal):
             return True, ''
         if amal in ('pauza', 'davom'):   # 4249: Boss panelidan — Jasur yubormaydi / yana yuboradi
             h['pauza'] = amal == 'pauza'
+            _TC_JOY['reja_kerak'] = True   # 5476: pauza — rejadagilar o'chadi, davom — qayta rejalanadi
             _TC_JOY['izoh'] = ("⏸ Jasur pauzada — TashComp'ga hech narsa ketmaydi." if h['pauza']
                                else '▶️ Jasur yana ishlaydi.')
             return True, ''
@@ -9632,10 +9841,13 @@ def _tc_amal(amal):
                 return False, ''
             h['korildi'] = True
             return True, ''
-        m = re.fullmatch(r'(kun|bosh|oxir):?([+-])', amal)
+        m = re.fullmatch(r'(kun|bosh|oxir|reja):?([+-])', amal)
         if m:
             k, d = m.group(1), 1 if m.group(2) == '+' else -1
-            if k == 'kun':
+            _TC_JOY['reja_kerak'] = True   # 5476
+            if k == 'reja':
+                h['rk'] = min(TASHCO_REJA_MAX, max(0, int(h.get('rk') or 0) + d))
+            elif k == 'kun':
                 h['kun'] = min(TASHCO_KUN_MAX, max(1, h['kun'] + d))
             elif k == 'bosh':
                 h['bosh'] = min(h['oxir'] - 1, max(0, h['bosh'] + d))
@@ -9713,8 +9925,13 @@ def tashco_bir():
         if not h['korildi'] and h['sinov'].get('mid'):
             _TC_JOY['izoh'] = "⚠️ Sinov e'loni allaqachon chiqqan — avval ko'ring, keyin «👀 Ko'rdim»."
             return
-        if kb['s'] >= h['kun']:
-            _TC_JOY['izoh'] = f"⚠️ Bugun {kb['s']} ta yuborildi — kunlik chegara. Ertaga."
+        rb = _tc_reja_bugun(h)   # 5476: bugun rejada turganlar ham kunlik songa kiradi
+        if kb['s'] + len(rb) >= h['kun']:
+            _TC_JOY['izoh'] = f"⚠️ Bugun {kb['s']} ta yuborildi, {len(rb)} ta rejada — kunlik chegara. Ertaga."
+            return
+        yaqin = [t for t, _n, _k in rb if abs(t - time.time()) < TASHCO_ORALIQ]
+        if yaqin:
+            _TC_JOY['izoh'] = f"⚠️ {_tc_vaqt(yaqin[0])[-5:]} da rejadagi e'lon chiqadi — 30 daqiqa oraliq (guruh qoidasi)."
             return
         if time.time() - oxirgi < TASHCO_ORALIQ:
             _TC_JOY['izoh'] = (f"⚠️ Oxirgisidan 30 daqiqa o'tmagan — {_tc_vaqt(oxirgi + TASHCO_ORALIQ)[-5:]} dan keyin "
@@ -9879,6 +10096,8 @@ def _tc_ish_kutyapti():
         return True   # 3462: konkurs «Ko'rdim» qo'ng'irog'i navbatda — Jasur darhol «ol» qiladi
     h = _TC_JOY.get('h') or {}
     ish = h.get('ish') or {}
+    if _TC_JOY.get('reja_kerak') and h.get('rk') and h.get('korildi'):
+        return True   # 5476: oldindan rejalashtirish (pauzada — rejadagilarni o'chirish uchun)
     return bool(ish.get('num')) and ish.get('holat') == 'kut' and not h.get('pauza')
 
 
@@ -9943,6 +10162,9 @@ def tashco_boss_holat():
                 'ish': {'num': ish['num'], 'b': ish.get('k', ''), 'holat': ish.get('holat', ''), 'ts': ish.get('ts', 0)}
                 if ish.get('num') else None,
                 'bugun': int(kb.get('s', 0)), 'kun': h['kun'], 'oraliq': TASHCO_ORALIQ,
+                'reja_kun': int(h.get('rk') or 0),   # 5476
+                'reja': sorted([{'num': int(n), 'b': r['k'], 't': int(r['t'])} for n, r in (h.get('reja') or {}).items()],
+                               key=lambda x: x['t']),
                 'keyingi': int(oxirgi + TASHCO_ORALIQ) if time.time() < oxirgi + TASHCO_ORALIQ else 0,
                 'navbatdagi': int(tanlov[0]) if tanlov else 0,
                 'jasur_ts': int(_TC_JOY.get('jasur_ts') or 0),
@@ -9989,6 +10211,7 @@ def tashco_belgi(num, bolim):
         e = _ELON_CACHE['by_num'].get(num)
         if e is not None:
             e['tashco'] = bolim
+    _TC_JOY['reja_kerak'] = True   # 5476
     return {'ok': True, 'b': bolim,
             'izoh': f"✅ №{num} → {TASHCO_NOM[bolim]}" if bolim else f"✅ №{num} — belgi olindi"}
 
@@ -10017,6 +10240,13 @@ async def tashco_jasur_endpoint(request):
             mid = int(mid) if str(mid or '').isdigit() else None
             return web.json_response(await blok(tashco_natija, str(data.get('num', '')), mid,
                                                 str(data.get('usul', '')), str(data.get('xato', ''))))
+        if amal == 'reja':   # 5476: oldindan rejalashtirish
+            band = data.get('band') if isinstance(data.get('band'), list) else []
+            return web.json_response(await blok(tashco_reja_ber, band))
+        if amal == 'reja_natija':
+            n = data.get('natija') if isinstance(data.get('natija'), list) else []
+            o = data.get('ochirildi') if isinstance(data.get('ochirildi'), list) else []
+            return web.json_response(await blok(tashco_reja_natija, n, o))
         if amal == 'ochiq_yop':   # 5518: Boss yopadi — 📦 / ❌ tugmasi bilan bir xil yo'l
             return web.json_response(await _ochiq_boss_yop(str(data.get('order', '')).upper(), str(data.get('holat', ''))))
         if amal == 'chala':   # 5716: «Sotib olish» bosib chala qolganlar — 3 kunda bir Boss'ga (chala_boss.mjs), Owner'ga emas
@@ -10125,6 +10355,7 @@ async def tashco_endpoint(request):
                 e = _ELON_CACHE['by_num'].get(num)
                 if e is not None:
                     e['tashco'] = bolim
+            _TC_JOY['reja_kerak'] = True   # 5476: Jasur yangi belgilini oldindan rejalaydi
         javob = {'ok': True, 'bolim': bolim, 'nom': TASHCO_NOM.get(bolim, ''), 'test': test}
         if klon:
             if not _TC_JOY.get('yuklandi'):
