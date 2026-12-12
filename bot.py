@@ -12872,7 +12872,8 @@ def _chek_summa(b):
         kurs = 0
     if not 1000 <= kurs <= 100000:
         return usd, None, None
-    return usd, int(round(usd * kurs / 1000.0)) * 1000, kurs
+    # 4863 S8: sayt bilan BIR XIL — yuqoriga (Math.ceil): 11$ x 12 650 = 139 150 -> 140 000 (round 139 000 berardi)
+    return usd, int(-(-(usd * kurs) // 1000)) * 1000, kurs
 
 
 def _chek_summa_s(b):
