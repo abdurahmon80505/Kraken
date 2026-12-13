@@ -2214,7 +2214,7 @@ def post_oxiri(sahifa, yonalish):
     tel_href = re.sub(r'[^\d+]', '', ALOQA_TEL)
     aloqa = (f'<p>📞 <a href="tel:{tel_href}">{html_escape(ALOQA_TEL)}</a><br/>📩 @{ADMIN_USERNAME}'
              + '</p>')
-    sotib = f'<tg-button type="url" style="primary" url="https://t.me/{BOT_USERNAME}?startapp={sahifa}">🛒 Sotib olish</tg-button>'
+    sotib = f'<tg-button type="url" style="success" url="https://t.me/{BOT_USERNAME}?startapp={sahifa}">🛒 Sotib olish</tg-button>'
     boshqa = f'<tg-button type="url" style="primary" url="https://t.me/{BOT_USERNAME}?startapp=bosh">🌐 Saytimiz</tg-button>'
     qator = lambda *t: '<tg-button-row>' + ''.join(t) + '</tg-button-row>'
     tugmalar = qator(sotib) + qator(boshqa) + qator(
