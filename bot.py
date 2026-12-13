@@ -2600,6 +2600,11 @@ def kanal_postlar(elon, hammasi=False):
         asosiy = bool(t.group(1))
         if (asosiy != bool(MAIN_KANALLAR) and not hammasi) or (asosiy and not MAIN_KANALLAR):
             continue   # boshqa rejim posti (yoki asosiy kanal o'chirilgan — chat noma'lum)
+        if y == 'aks':   # 6209: aksessuar guruhi posti
+            g = aks_guruh()
+            if g:
+                out.append((y, g, int(t.group(2))))
+            continue
         out.append((y, _asosiy_kanal(y) if asosiy else eski_post_kanal(y), int(t.group(2))))
     return out
 
@@ -2951,6 +2956,134 @@ def kanal_rich_yubor(num, elon, models, chat, message_id=None, kollaj=False, yon
     return natija
 
 
+# 6209 (Owner 2026-12-13): «NuqtaTech Mobile accessories» guruhi — mobil aksessuar / g'ilof / qism e'loni mobil kanal
+#     o'rniga shu guruhning o'z turkumi mavzusiga chiqadi (kanalga chiqdi hisoblanadi). PC / Camera — eskicha kanalda.
+#     Guruhda admin «/aksessuar» yozadi — bot mavzularni (belgisi bilan) ochadi; yangi turkum chiqsa — mavzusini o'zi ochadi.
+#     Holat — tashco holati ichida (`aks`: {id, m: {mavzu_kaliti: thread}}). Post id'si — «aks:a123».
+AKS_MAVZULAR = (   # (kalit, nom, turkumlar, belgi istagi)
+    ('case', "G'iloflar", ('case',), ('📱', '💼', '🛍')),
+    ('glass', 'Himoya oynalari', ('glass',), ('💎', '🔬', '🔎')),
+    ('zaryad', 'Zaryad va kabellar', ('charger', 'cable'), ('⚡', '🔌', '💡')),
+    ('powerbank', 'Powerbanklar', ('powerbank',), ('🔋', '⚡', '💰')),
+    ('headphones', 'Naushniklar', ('headphones',), ('🎧', '🎵', '🎶', '🎤')),
+    ('part', 'Ehtiyot qismlar', ('battery', 'part'), ('🔧', '🛠', '🧰', '🧮')),
+)
+AKS_BOSHQA = ('boshqa', 'Boshqa aksessuarlar', (), ('🛒', '🛍', '📦', '📁'))
+
+
+def aks_guruh():
+    """Aksessuar guruhi id'si (sozlanmagan — 0)."""
+    if not tashco_yukla():
+        return 0
+    try:
+        return int(((_TC_JOY['h'] or {}).get('aks') or {}).get('id') or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def aks_mavzu_kalit(elon, models):
+    """E'lon → (mavzu kaliti, nom, belgi istagi). Ma'lum turkum — o'z mavzusi; yangi turkum — o'z nomi bilan yangi mavzu."""
+    tk = _elon_turkum(elon, models)
+    if not tk and elon_turi(elon, models) == 'part':
+        tk = 'part'
+    if not tk:
+        tk = aks_kalit(elon, models)
+    for k, nom, turlar, b in AKS_MAVZULAR:
+        if tk in turlar:
+            return k, nom, b
+    if tk:
+        t = next((x for x in (_ELON_CACHE.get('turkumlar') or []) if str(x.get('key', '')).strip().lower() == tk), None)
+        nom = str((t or {}).get('labelUz') or '').strip()
+        if nom:
+            return 't_' + re.sub(r'[^a-z0-9_-]', '', tk)[:30], nom[:120], AKS_BELGI.get(tk, AKS_BELGI_SUKUT)[:1] + AKS_BOSHQA[3]
+    return AKS_BOSHQA[0], AKS_BOSHQA[1], AKS_BOSHQA[3]
+
+
+def _aks_belgi(istak, band):
+    """Mavzu belgisi (custom_emoji_id) — Telegram ruxsat bergan belgilardan, istak tartibida; yo'q — None."""
+    j = _tg_j('getForumTopicIconStickers', {})
+    st = j.get('result') if j.get('ok') else None
+    for e in istak if isinstance(st, list) else ():
+        s = next((x for x in st if isinstance(x, dict) and x.get('custom_emoji_id')
+                  and _emoji_toza(x.get('emoji')) == _emoji_toza(e) and x['custom_emoji_id'] not in band), None)
+        if s:
+            return s['custom_emoji_id']
+    return None
+
+
+def _aks_mavzu_och(chat, nom, istak, band=()):
+    """Mavzu ochadi (belgi bilan; belgi rad etilsa — belgisiz). (thread, '') / (None, xato)."""
+    so = {'chat_id': chat, 'name': nom}
+    b = _aks_belgi(istak, set(band))
+    if b:
+        so['icon_custom_emoji_id'] = b
+    j = _tg_j('createForumTopic', so)
+    if not j.get('ok') and b:
+        so.pop('icon_custom_emoji_id', None)
+        j = _tg_j('createForumTopic', so)
+    if j.get('ok'):
+        return j['result']['message_thread_id'], ''
+    return None, _belgi_sabab(j.get('description')) + f" ({str(j.get('description', ''))[:100]})"
+
+
+def aks_mavzu(elon, models):
+    """E'lon chiqadigan Joy (guruh + mavzu). Mavzu yo'q — ochiladi (yangi turkum). Guruh yo'q / ochilmadi — None."""
+    chat = aks_guruh()
+    if not chat:
+        return None
+    k, nom, istak = aks_mavzu_kalit(elon, models)
+    with _tc_qulf:
+        a = _TC_JOY['h'].setdefault('aks', {'id': chat, 'm': {}})
+        m = a.setdefault('m', {})
+        if not m.get(k):
+            t, x = _aks_mavzu_och(chat, nom, istak)
+            if not t:
+                logger.error(f'aks_mavzu {k}: {x}')
+                send_msg(admin_joy('post'), f"⚠️ Aksessuar guruhida «{html_escape(nom)}» mavzusi ochilmadi: {html_escape(x)}")
+                return None
+            m[k] = t
+            saqla = True
+        else:
+            saqla = False
+        thread = m[k]
+    if saqla:
+        tashco_saqla()
+    return Joy(chat, thread)
+
+
+def aks_sozla(chat, forum, xabar_joy):
+    """/aksessuar (guruhda, admin): shu guruh aksessuar guruhi bo'ladi, asosiy mavzular ochiladi (borlari takrorlanmaydi)."""
+    if not forum:
+        send_msg(xabar_joy, "⚠️ Bu guruhda «Topics» (Mavzular) yoqilmagan: sozlamalar → Topics → yoqing, keyin /aksessuar.")
+        return
+    if not tashco_yukla():
+        send_msg(xabar_joy, "⚠️ Sozlama jadvaldan o'qilmadi — 1 daqiqadan keyin /aksessuar ni qayta yuboring.")
+        return
+    with _tc_qulf:
+        h = _TC_JOY['h']
+        if int((h.get('aks') or {}).get('id') or 0) != chat:
+            h['aks'] = {'id': chat, 'm': {}}
+        m = h['aks'].setdefault('m', {})
+    ochildi, xatolar = [], []
+    for k, nom, _, istak in AKS_MAVZULAR:
+        if m.get(k) and mavzu_bormi(chat, m[k]) is not False:
+            continue
+        t, x = _aks_mavzu_och(chat, nom, istak)
+        if t:
+            m[k] = t
+            ochildi.append(nom)
+        else:
+            m.pop(k, None)
+            xatolar.append(f'{nom}: {x}')
+    tashco_saqla()
+    if xatolar:
+        send_msg(xabar_joy, "⚠️ Ba'zi mavzular ochilmadi:\n" + html_escape('\n'.join(xatolar)) +
+                 "\nBotga «Mavzularni boshqarish» huquqi bering va /aksessuar ni qayta yuboring.")
+    send_msg(xabar_joy, f"✅ Aksessuar guruhi ulandi ({len(m)} mavzu). Endi mobil aksessuar, g'ilof va ehtiyot qism "
+                        "e'lonlari mobil kanal o'rniga shu guruhning o'z mavzusiga chiqadi. Yangi turkum chiqsa — "
+                        "mavzusini bot o'zi ochadi.")
+
+
 def kanal_post(num, yonalish=None, olx=True):
     """E'lonni kanalga rich post qiladi, id yozadi. (mid, '') / (None, xato).
     yonalish — saytda e'lon yuborilgan bo'lim (postdagi kanal shuniki; ALOQA 2026-10-07).
@@ -2966,14 +3099,16 @@ def kanal_post(num, yonalish=None, olx=True):
     # MS3.1: e'lonning har yo'nalishi o'z kanaliga (saytda tanlangani birinchi — asosiy post). Kanal bir xil — bitta post
     yonlar = [yon] + [y for y in elon_yonalishlar(elon, models) if y in YON_KANAL and y != yon]
     postlar, xatolar, kanallar = [], [], set()
+    aks = elon_turi(elon, models) in TOPLAM_TURLAR   # 6209: mobil aksessuar — aksessuar guruhi mavzusiga
     for y in yonlar:
-        chat = kanal_tanla('elon', y)
+        joy = aks_mavzu(elon, models) if aks and y == 'mobile' else None
+        chat = joy or kanal_tanla('elon', y)
         if chat in kanallar:
             continue
         kanallar.add(chat)
         m, x = kanal_rich_yubor(num, elon, models, chat, yonalish=y)
         if m:
-            postlar.append((y, int(m)))
+            postlar.append(('aks' if joy else y, int(m)))
             _POST_YON[int(m)] = y
         else:
             xatolar.append(f'{chat}: {x}')
@@ -9156,7 +9291,7 @@ def _tc_tozala(h):
         s['log'] = {str(k): float(v) for k, v in h['log'].items() if str(k).isdigit() and isinstance(v, (int, float))}
     if isinstance(h.get('oxirgi'), list):
         s['oxirgi'] = [x for x in h['oxirgi'] if isinstance(x, list) and len(x) == 5][-10:]
-    for k in ('klon', 'kunlik', 'sinov', 'ish', 'w'):
+    for k in ('klon', 'kunlik', 'sinov', 'ish', 'w', 'aks'):   # 6209: aks — aksessuar guruhi
         if isinstance(h.get(k), dict):
             s[k] = h[k]
     if isinstance(h.get('reja'), dict):   # 5476: {num: {t, k, h: 'b'|'ok', bt, mid}}
@@ -10523,6 +10658,11 @@ async def handle_update(data):
                 if user.get('id') == ADMIN_ID:
                     asyncio.create_task(blok(tashco_sozla, chat_id, bool(message['chat'].get('is_forum')),
                                              Joy(chat_id, message.get('message_thread_id')), text.split()[1:3]))
+                return
+            if buyruq == '/aksessuar':   # 6209: aksessuar guruhi — mavzular (faqat admin)
+                if user.get('id') == ADMIN_ID:
+                    asyncio.create_task(blok(aks_sozla, chat_id, bool(message['chat'].get('is_forum')),
+                                             Joy(chat_id, message.get('message_thread_id'))))
                 return
             if tashco_klon_id() and chat_id == tashco_klon_id():
                 return   # 3428: klon guruh — faqat /tashco
