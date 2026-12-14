@@ -151,7 +151,7 @@ def t_uy():
     jy = _joy('UY001')
     assert jy.get('tur') == 'bts' and jy.get('uy') == {'lat': 39.654212, 'lon': 66.9597, 'aniq': 23}, jy
     m = bot._buyurtma_joy_matn(jy)
-    assert 'Samarqand, Markaz filiali' in m and '🏠 <a href="https://yandex.uz/maps/?pt=66.9597,39.654212' in m and '(±23 m)' in m, m
+    assert 'Samarqand, Markaz filiali' in m and '🏠 <a href="https://yandex.uz/maps/?pt=66.9597,39.654212' in m and '±23 m' in m and 'joyi taxminan' in m, m   # 4868
     t = bot._buyurtma_joy_tugma(jy)
     assert t[-1] == [{'text': '🏠 Mijoz joyi', 'url': bot._yandex_havola(jy['uy'])}] and len(t) == 2, t   # filial nusxasi + uy
 

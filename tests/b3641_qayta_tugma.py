@@ -179,7 +179,7 @@ def qatorlar(x):
         cb = t.get('callback_data') or ''
         if 'url' in t:
             nat.append('url')
-        elif cb.startswith('bron_och'):
+        elif cb.startswith(('bron_och', 'bkb:')):   # 4868: bitta «Buyurtmani bekor qilish»
             nat.append('bron')
         elif cb.startswith('bh:'):
             nat.append(':'.join(cb.split(':')[:2]))

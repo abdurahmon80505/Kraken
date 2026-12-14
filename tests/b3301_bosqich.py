@@ -212,7 +212,7 @@ print('— tugmalar: faqat keyingi bosqich')
 b2 = ['21', '22']
 kl = bot._buyurtma_klava(MIJOZ, 'TB00', 'kutilmoqda', b2)
 sinov("kutilmoqda: ✅ To'lov keldi + «to'lovni kutmay»", holat_cb(kl) == [f'bh:tolandi:{MIJOZ}:TB00', f'bh:yolda:{MIJOZ}:TB00'], repr(kl))
-sinov('kutilmoqda: bron tugmalari bor', sum(t.get('callback_data', '').startswith('bron_och:') for t in tugma(kl)) == 2, repr(kl))
+sinov('kutilmoqda: bitta «❌ Buyurtmani bekor qilish» (4868)', [t.get('callback_data', '') for t in tugma(kl) if t.get('callback_data', '').startswith(('bron_och:', 'bkb:'))] == [f'bkb:s:{MIJOZ}:TB00'], repr(kl))
 kl = bot._buyurtma_klava(MIJOZ, 'TB00', 'tolandi', b2)
 sinov("to'landi: faqat 🚚 Yo'lda, bron tugmasi yo'q (3304)", holat_cb(kl) == [f'bh:yolda:{MIJOZ}:TB00'] and 'bron_och' not in json.dumps(kl), repr(kl))
 kl = bot._buyurtma_klava(MIJOZ, 'TB00', 'yolda', b2)

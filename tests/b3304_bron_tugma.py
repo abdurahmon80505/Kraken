@@ -117,7 +117,7 @@ def tahrirlar():
 
 
 def bron_tugmasi_bor(kl):
-    return 'bron_och' in json.dumps(kl or {})
+    return 'bron_och' in json.dumps(kl or {}) or 'bkb:s:' in json.dumps(kl or {})   # 4868
 
 
 def admin_matn():
@@ -139,12 +139,12 @@ print('— _buyurtma_klava: bron tugmasi faqat «kutilmoqda» da')
 for h in bot._HOLAT_TARTIB + ('bekor',):
     kl = bot._buyurtma_klava(MIJOZ, 'TR00', h, ['31', '32'])
     if h == 'kutilmoqda':
-        sinov('kutilmoqda: ikkala bron tugmasi bor (№31, №32)',
-              'bron_och:31:TR00' in json.dumps(kl) and 'bron_och:32:TR00' in json.dumps(kl), repr(kl))
+        sinov('kutilmoqda: bitta «❌ Buyurtmani bekor qilish» (4868)',
+              f'bkb:s:{MIJOZ}:TR00' in json.dumps(kl) and 'bron_och' not in json.dumps(kl), repr(kl))
     else:
         sinov(f'{h}: bron tugmasi yo\'q', not bron_tugmasi_bor(kl), repr(kl))
-sinov('kutilmoqda, bitta e\'lon — «🔓 Bronni bekor qilish» (raqamsiz)',
-      any(t['text'] == '🔓 Bronni bekor qilish' for q in bot._buyurtma_klava(MIJOZ, 'TR00', 'kutilmoqda', ['31'])['inline_keyboard'] for t in q))
+sinov('kutilmoqda, bitta e\'lon — «❌ Buyurtmani bekor qilish» (4868)',
+      any(t['text'] == '❌ Buyurtmani bekor qilish' for q in bot._buyurtma_klava(MIJOZ, 'TR00', 'kutilmoqda', ['31'])['inline_keyboard'] for t in q))
 
 print("— «✅ To'lov keldi» bosildi: buyurtma va chek xabarida bron tugmasi yo'qoladi")
 yangi('TR01', '41')

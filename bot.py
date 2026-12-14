@@ -10741,6 +10741,8 @@ async def handle_update(data):
                 asyncio.create_task(blok(_chala_tugma_ish, cq_chat, cq_msg.get('message_id'), cq_data))
             if cq_data.startswith('bo:') and cq_adm:   # 4651: ochiq buyurtmalar ro'yxati — 📦 / ❌
                 asyncio.create_task(ochiq_tugma(cq_chat, cq_msg, cq_data))
+            if cq_data.startswith('bkb:') and cq_adm:   # 4868: «❌ Buyurtmani bekor qilish» — tasdiq bilan
+                asyncio.create_task(bkb_tugma(cq_chat, cq_msg, cq_data))
             if cq_data.startswith('bron_och:') and cq_adm:
                 asyncio.create_task(bron_bekor_tugma(cq_chat, cq_data))
             # BUGUN227: buyurtma holati — «✅ To'lov keldi» / «🚚 Yo'lda» / «📦 Yetkazildi» (faqat admin lichkasi)
@@ -11721,6 +11723,38 @@ def _bron_olish(num):
     return b
 
 
+# 4868: Render bepul rejasida doimiy disk yo'q — bron_holat.json har deploy / qayta yonishda o'chadi, ochiq buyurtmalar broni
+# jim yo'qolardi. Endi bron OCHIQ buyurtmadan tiklanadi: «kutilmoqda» + BRON_TIKLA_S ichida (sukut 3 kun; 0 = o'chiq), raqam bo'sh
+# bo'lsa. Tovar-tovar «Bronni bekor qilish» tugmasi olib tashlandi (Owner: №2020 adashib bosildi) — bekor qilish = butun buyurtma
+# (bkb:), shuning uchun «bron bor ⇔ buyurtma kutilmoqda» doim to'g'ri. SSQCEP №2020 broni ham shu yo'l bilan qaytadi.
+BRON_TIKLA_S = int(os.environ.get('BRON_TIKLA_S', str(3 * 86400)) or 0)
+
+
+def _bron_tikla_ochiq():
+    """Ochiq («kutilmoqda») buyurtmalar bronini tiklaydi. Qaytaradi — tiklangan (num, order) ro'yxati."""
+    if not BRON_TIKLA_S:
+        return []
+    hozir, tiklandi = time.time(), []
+    try:
+        for uid, m in list(_MIJOZ.items()):
+            if _admin_mi(int(uid)):
+                continue
+            for b in list((m or {}).get('buyurtma') or []):
+                if (b.get('holat') or 'kutilmoqda') != 'kutilmoqda' or hozir - float(b.get('ts') or 0) > BRON_TIKLA_S:
+                    continue
+                for x in (b.get('tovar') or []):
+                    n = str(x.get('num') or '')
+                    if re.fullmatch(r'\d{1,6}', n) and not _bron_olish(n):
+                        _BRON[n] = {'uid': int(uid), 'order': str(b.get('order')), 'ts': float(b.get('ts') or hozir)}
+                        tiklandi.append((n, b.get('order')))
+        if tiklandi:
+            _bron_saqlash()
+            logger.info(f'bron: ochiq buyurtmalardan {len(tiklandi)} ta tiklandi')
+    except Exception as e:
+        logger.error(f'bron tiklash: {type(e).__name__}')
+    return tiklandi
+
+
 def _bron_qoy(num, uid, order):
     if _admin_mi(uid):   # 3490: admin sinovi — tovar band qilinmaydi
         return
@@ -11988,7 +12022,33 @@ def _buyurtma_joy_matn(joy):
     joy = {'tur', 'lat', 'lon', 'manzil'}; turi yo'q (eski sayt) — erkin matn manzil.
     Havola yo'q (Yandex Go'da sayt kalitsiz ishlagan) — «joy belgilanmagan»: mijozdan telefon orqali so'raladi."""
     u = _buyurtma_uy(joy)
-    return _buyurtma_joy_matn0(joy) + (f'\n🏠 <a href="{u[0]}">Mijoz joyi</a>' + (f' (±{u[1]} m)' if u[1] else '') if u else '')
+    if not u:
+        return _buyurtma_joy_matn0(joy)
+    km = _dokon_km((joy or {}).get('uy'))   # 4868: «±400 m» — masofa emas, aniqlik; masofa — do'kondan km
+    return (_buyurtma_joy_matn0(joy) + f'\n🏠 <a href="{u[0]}">Mijoz joyi</a>' + (f' · {km} km' if km is not None else '')
+            + (f' (joyi taxminan, ±{u[1]} m)' if u[1] else ''))
+
+
+# 4868: masofa hisoblanadigan nuqta (do'kon). Sozlama — DOKON_LAT / DOKON_LON (Render env); asl qiymat — Store KONTAKT.lat/lon
+try:
+    DOKON_JOY = (float(os.environ.get('DOKON_LAT') or 41.297504), float(os.environ.get('DOKON_LON') or 69.098131))
+except Exception:
+    DOKON_JOY = (41.297504, 69.098131)
+
+
+def _dokon_km(uy):
+    """Mijoz nuqtasidan do'kongacha to'g'ri chiziq (km, 0.1 aniqlik). Yaroqsiz — None."""
+    import math
+    try:
+        la, lo = float(uy.get('lat')), float(uy.get('lon'))
+        if not (-90 <= la <= 90 and -180 <= lo <= 180):
+            return None
+        f1, f2 = math.radians(DOKON_JOY[0]), math.radians(la)
+        df, dl = f2 - f1, math.radians(lo - DOKON_JOY[1])
+        a = math.sin(df / 2) ** 2 + math.cos(f1) * math.cos(f2) * math.sin(dl / 2) ** 2
+        return round(6371.0 * 2 * math.asin(math.sqrt(a)), 1)
+    except Exception:
+        return None
 
 
 def _buyurtma_joy_matn0(joy):
@@ -12059,11 +12119,23 @@ def _buyurtma_sarlavha(elon, model, ranglar=None):
     nom = elon_nomi(elon, model, 'uz') or f"E'lon №{elon.get('num', '')}"
     xotira = elon_qavs(elon)   # BUGUN260-7: xotira + xususiyat
     rr = _buyurtma_ranglar(elon, ranglar)
+    # 4868: to'liq nom «Anker Nano … — Pushti» — nomda bor rang qayta qo'shilmaydi («— Pushti — Pushti»)
+    rr = [(r, d) for r, d in rr if not (d == 1 and len(rr) == 1 and _nomda_bor(nom, r))]
     if rr:   # BUGUN236 §8: «Powerbank — Oq × 1, Qora × 2» (e'lonning umumiy rangi o'rniga)
         rang = ', '.join(f'{r} × {d}' if (d > 1 or len(rr) > 1) else r for r, d in rr)
         return nom + (f' ({xotira})' if xotira else '') + f' — {rang}'
     rang = clean_color(elon.get('color') or '')
+    if rang and _nomda_bor(nom, rang):
+        rang = ''
     return nom + (f' ({xotira})' if xotira else '') + (f' {rang}' if rang else '')
+
+
+def _nomda_bor(nom, soz):
+    """4868: so'z nomda alohida so'z sifatida bormi (katta-kichik harf farqsiz) — sayt nomdaBor() bilan bir xil."""
+    soz = str(soz or '').strip()
+    if not soz:
+        return False
+    return re.search(r'(?<!\w)' + re.escape(soz) + r'(?!\w)', str(nom or ''), re.I) is not None
 
 
 def _buyurtma_soni(elon, sonlar, ranglar=None):
@@ -12605,9 +12677,8 @@ def _buyurtma_klava(uid, order, holat, bron_nums, b=None):
                            'callback_data': f'bh:yolda:{uid}:{order}'}])
     else:   # bekor — tugma emas, holat
         qator.append([{'text': '📍 ' + _HOLAT_ADMIN_NOM.get(holat, holat), 'callback_data': 'bh:-'}])
-    if holat == 'kutilmoqda':
-        qator += [[{'text': '🔓 Bronni bekor qilish' + (f' №{n}' if len(bron_nums) > 1 else ''),
-                    'callback_data': f'bron_och:{n}:{order}'}] for n in bron_nums]
+    if holat == 'kutilmoqda':   # 4868 (Owner): tovar-tovar «Bronni bekor qilish» o'rniga — bitta, tasdiq bilan (bkb:)
+        qator.append(_bb_tugma(uid, order))
     if holat in ('kutilmoqda', 'tolandi', 'yolda'):   # 3633: manzil tugmalari — yetkazilguncha
         qator += _buyurtma_joy_tugma((b or {}).get('joy'))
         tel = str((b or {}).get('tel') or '').strip()[:40]
@@ -14097,6 +14168,52 @@ def _ochiq_bekor_qoy(uid, order):
     return 'ok', nusxa
 
 
+def _bb_tugma(uid, order):
+    """4868: buyurtma xabaridagi bitta «❌ Buyurtmani bekor qilish» (Owner 2026-12-14: №2020 broni adashib bosildi)."""
+    return [{'text': '❌ Buyurtmani bekor qilish', 'callback_data': f'bkb:s:{uid}:{order}'}]
+
+
+_BB_CB_RE = re.compile(r'^bkb:(s|h|q):(\d+):([A-Z0-9]{4,12})$')
+
+
+async def bkb_tugma(chat_id, xabar, cq_data):
+    """bkb:s — «Rostdan bekor qilinsinmi? [Ha] [Yo'q]» · bkb:h — bekor (_ochiq_bekor_qoy: holat, bron, sinx) · bkb:q — qaytish.
+    Faqat bkb: qatori almashadi (boshqa tugmalarga tegmaydi). Mijozga xabar YO'Q (ochiq ro'yxatdagi ❌ kabi)."""
+    try:
+        m = _BB_CB_RE.match(cq_data)
+        if not m:
+            return
+        amal, uid, order = m.group(1), int(m.group(2)), m.group(3)
+        mid, klava = (xabar or {}).get('message_id'), (xabar or {}).get('reply_markup') or {}
+        if amal == 'h':
+            kod, b = await blok(_ochiq_bekor_qoy, uid, order)
+            if kod == 'ok':
+                await _admin_xb_holat(uid, order, b)   # xabar «bekor» holatiga qayta chiziladi (tugmalar ham)
+                await blok(send_msg, chat_id, html_escape(f'❌ №{order} — bekor qilindi'))
+                return
+            await blok(send_msg, chat_id, html_escape(f"ℹ️ №{order} — {_HOLAT_ADMIN_NOM.get((b or {}).get('holat'), 'topilmadi')}"))
+            yangi = None
+        elif amal == 's':
+            yangi = [[{'text': 'Rostdan bekor qilinsinmi?', 'callback_data': 'bh:-'}],
+                     [{'text': '✅ Ha', 'callback_data': f'bkb:h:{uid}:{order}'}, {'text': "↩ Yo'q", 'callback_data': f'bkb:q:{uid}:{order}'}]]
+        else:
+            yangi = [_bb_tugma(uid, order)]
+        q, qoyildi = [], False
+        for row in klava.get('inline_keyboard') or []:
+            if any(str(t.get('callback_data', '')).startswith('bkb:') for t in row) or \
+                    any(t.get('text') == 'Rostdan bekor qilinsinmi?' for t in row):
+                if yangi and not qoyildi:
+                    q += yangi
+                    qoyildi = True
+            else:
+                q.append(row)
+        if mid:
+            await blok(_kk_tg, 'editMessageReplyMarkup', {'chat_id': chat_id, 'message_id': mid,
+                                                          'reply_markup': {'inline_keyboard': q}}, urinish=1)
+    except Exception as e:
+        logger.error(f'bb_tugma: {type(e).__name__}')
+
+
 def _ochiq_klava_almash(klava, order, yangi):
     """Xabar tugmalarida shu buyurtma qatorini almashtiradi (yangi — None: qator olib tashlanadi)."""
     q = []
@@ -15522,6 +15639,7 @@ def mijoz_sheet_yuklash(urinish=5):
         if j and j.get('ok'):
             mj, by = _mijoz_sheet_birlash(j)
             _MIJOZ_YUKLANDI.set()
+            _bron_tikla_ochiq()   # 4868: deploydan keyin ochiq buyurtmalar broni qaytadi
             logger.info(f'mijoz: Sheets dan {mj} mijoz, {by} buyurtma yuklandi')
             return True
         time.sleep(10 * (n + 1))
@@ -17424,6 +17542,7 @@ async def main():
     _chala_yukla()   # 4825
     _savat_yukla()   # 5716
     _mijoz_yuklash()  # BUGUN225
+    _bron_tikla_ochiq()   # 4868: lokal fayldan (Render'da odatda bo'sh) — Sheets'dan keyin yana
     _kk_navbat_yuklash()   # 3322
     app = web.Application(middlewares=[cors_middleware], client_max_size=60 * 1024 * 1024)   # 3386: chek fayli — Telegram chegarasi (50 MB) + forma
     app.router.add_post('/webhook', webhook)

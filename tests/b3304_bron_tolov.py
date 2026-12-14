@@ -135,7 +135,7 @@ def sorov(usul):
 
 
 def bron_tugma_bor(klava):
-    return 'bron_och:' in json.dumps(klava or {})
+    return 'bron_och:' in json.dumps(klava or {}) or 'bkb:s:' in json.dumps(klava or {})   # 4868: bitta tugma, tasdiq bilan
 
 
 def admin_xabar(order):
@@ -170,9 +170,9 @@ for h in ('kutilmoqda', 'tolandi', 'yolda', 'yetkazildi', 'yopildi', 'bekor'):
     kutilgan = h == 'kutilmoqda'
     sinov(f"{h}: bron tugmasi " + ('bor' if kutilgan else "yo'q"), bron_tugma_bor(kl) == kutilgan, repr(kl))
 kl = bot._buyurtma_klava(MIJOZ, 'TR00', 'kutilmoqda', ['21', '22'])
-sinov('kutilmoqda: har tovarga alohida (№21, №22)',
-      [t['callback_data'] for q in kl['inline_keyboard'] for t in q if t.get('callback_data', '').startswith('bron_och:')]
-      == ['bron_och:21:TR00', 'bron_och:22:TR00'], repr(kl))
+sinov('kutilmoqda: butun buyurtmaga bitta tugma (4868)',
+      [t['callback_data'] for q in kl['inline_keyboard'] for t in q if t.get('callback_data', '').startswith(('bron_och:', 'bkb:'))]
+      == [f'bkb:s:{MIJOZ}:TR00'], repr(kl))
 kl = bot._buyurtma_klava(MIJOZ, 'TR00', 'kutilmoqda', ['21'])
 sinov("kutilmoqda: «✅ To'lov keldi», «⏭ To'lovni kutmay» joyida", f'bh:tolandi:{MIJOZ}:TR00' in json.dumps(kl)
       and f'bh:yolda:{MIJOZ}:TR00' in json.dumps(kl), repr(kl))
