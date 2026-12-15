@@ -10630,6 +10630,14 @@ def _tc_toplam_klon(nums, kalit, test, guruh):
             mid, xato = _429_bilan(_tc_guruh_post, chat, thread, nums, kalit)
         else:
             mid, xato = _429_bilan(lambda: (lambda r: (r[0], r[3]))(tashco_yubor(nums[0], True, kalit)))
+        if mid and test:   # 4869: klondagi sinov posti tagida izoh — haqiqiy e'lon emasligi ko'rinsin
+            try:
+                req.post(f'{TG_API}/sendMessage', json={
+                    'chat_id': chat, 'message_thread_id': thread, 'disable_notification': True,
+                    'text': "🧪 Sinov (saytdagi to'plam yuborish tekshiruvi) — Jasur navbatiga yozilmagan, TashComp'ga ketmaydi",
+                    'reply_parameters': {'message_id': mid, 'allow_sending_without_reply': True}}, timeout=15)
+            except Exception:
+                pass
     if not mid and test:
         joy = 'test'
         if guruh:
