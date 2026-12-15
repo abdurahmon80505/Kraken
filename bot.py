@@ -4052,12 +4052,14 @@ def _guruh_rasmlar(g):
     return [str(u).strip() for u in v if str(u or '').strip()] if isinstance(v, list) else []
 
 
-def guruh_post_qur(g, azolar, models, havolalar=None, rang_rasm=None, sarlavha_rang=None):
+def guruh_post_qur(g, azolar, models, havolalar=None, rang_rasm=None, sarlavha_rang=None, aralash=None):
     """Guruh posti HTML (rich). havolalar — {num: rang posti havolasi}; yo'q rang — saytga (startapp=elon_<num>).
-    rang_rasm — 3435 ko'rinishi (har rang blokida o'z rasmi); None — GURUH_RANG_RASM. Juft guruhda doim o'chiq."""
+    rang_rasm — 3435 ko'rinishi (har rang blokida o'z rasmi); None — GURUH_RANG_RASM. Juft guruhda doim o'chiq.
+    aralash=True — 4869: TashComp guruhi (turli e'lonlar) — har qatorda o'z nomi, narxi va havolasi."""
     havolalar = havolalar or {}
     # 3189 (A55): juft guruh — telefon + g'ilof / aksessuar (rang emas): «…$ dan» yo'q, har qatorda o'z nomi va narxi
-    aralash = len({elon_turi(e, models) == 'phone' for e in azolar}) > 1
+    if aralash is None:
+        aralash = len({elon_turi(e, models) == 'phone' for e in azolar}) > 1
     rang_rasm = (GURUH_RANG_RASM if rang_rasm is None else bool(rang_rasm)) and not aralash
     juft = [belgi_ajrat(u) for u in _guruh_rasmlar(g)]
     if not juft and rang_rasm:
@@ -9267,7 +9269,7 @@ def _tc_sukut():
     return {'yoq': False, 'korildi': False, 'pauza': False, 'kun': 5, 'bosh': 9, 'oxir': 21,
             'b': {k: {'on': 1, 'n': 0} for k in TASHCO_NOM},
             'log': {}, 'oxirgi': [], 'klon': {}, 'kunlik': {}, 'sinov': {}, 'ish': {}, 'w': {},
-            'rk': TASHCO_REJA_KUN, 'reja': {}}
+            'rk': TASHCO_REJA_KUN, 'reja': {}, 'tg': {}}
 
 
 def _tc_tozala(h):
@@ -9294,6 +9296,9 @@ def _tc_tozala(h):
     for k in ('klon', 'kunlik', 'sinov', 'ish', 'w', 'aks'):   # 6209: aks — aksessuar guruhi
         if isinstance(h.get(k), dict):
             s[k] = h[k]
+    if isinstance(h.get('tg'), dict):   # 4869: TashComp guruhlari {vakil: [num, ...]} — bitta post
+        s['tg'] = {str(v): [str(n) for n in ns if str(n).isdigit()][:TC_GURUH_MAX] for v, ns in h['tg'].items()
+                   if str(v).isdigit() and isinstance(ns, list) and len(ns) > 1}
     if isinstance(h.get('reja'), dict):   # 5476: {num: {t, k, h: 'b'|'ok', bt, mid}}
         s['reja'] = {str(n): r for n, r in h['reja'].items()
                      if str(n).isdigit() and isinstance(r, dict) and isinstance(r.get('t'), (int, float)) and r.get('k') in TASHCO_NOM}
@@ -9521,15 +9526,89 @@ def _tc_slotlar(h):
     return [h['bosh'] * 3600 + (i + 0.5) * span / h['kun'] for i in range(h['kun'])]
 
 
+# 4869 (Owner #3401): saytda belgilangan bir nechta e'lon — TashComp'da BITTA post (guruh). Holatda h['tg'] = {vakil: [num, ...]};
+#   Jasur navbatida guruhdan faqat birinchi tirik a'zo (vakil) turadi, posti — guruh posti, yuborilgach hamma a'zo «yuborildi».
+#   Aksessuar bo'limi guruhlanmaydi.
+TC_GURUH_MAX = 10
+
+
+def _tc_tg_tirik(h, by_num=None):
+    """{guruh kaliti: [tirik a'zolar]} — faol, TashComp belgili (aksessuar emas); 2 tadan kami — guruh emas."""
+    if by_num is None:
+        with _elon_cache_lock:
+            by_num = dict(_ELON_CACHE['by_num'])
+    out = {}
+    for v, ns in (h.get('tg') or {}).items():
+        tirik = [n for n in ns if (lambda e: e is not None and elon_status(e) == 'active'
+                                   and tashco_bolim(e) not in ('', 'aksessuar'))(by_num.get(str(n)))]
+        if len(tirik) > 1:
+            out[v] = tirik
+    return out
+
+
+def _tc_tg_azolar(h, num, by_num=None):
+    """num guruhda bo'lsa — guruhning tirik a'zolari (num ham ichida), aks holda []."""
+    num = str(num)
+    for v, ns in (h.get('tg') or {}).items():
+        if num in ns:
+            return _tc_tg_tirik({'tg': {v: ns}}, by_num).get(v, [])
+    return []
+
+
+def _tc_tg_log(h, num, ts):
+    """Vakil yuborildi — guruhning qolgan a'zolariga ham shu vaqt (haftalik chegara)."""
+    for n in _tc_tg_azolar(h, num):
+        if n != str(num):
+            h['log'][n] = int(ts)
+
+
+def _tc_tg_qoy(h, nums):
+    """Yangi guruh: nums boshqa guruhlardan olinadi, 2 tadan kam qolgani o'chadi. Vakil — birinchisi."""
+    nums = [str(n) for n in nums][:TC_GURUH_MAX]
+    tg = {v: [n for n in ns if n not in nums] for v, ns in (h.get('tg') or {}).items()}
+    tg = {v: ns for v, ns in tg.items() if len(ns) > 1}
+    if len(nums) > 1:
+        tg[nums[0]] = nums
+    h['tg'] = tg
+
+
+def _tc_guruh_post(chat, thread, nums, kalit):
+    """Bir nechta e'lon — mavzuga BITTA post (rang guruhi yasovchisi, har qatorda o'z nomi / narxi / havolasi). (mid, xato)."""
+    azolar, models = [], {}
+    for n in nums:
+        e, m = elon_cache_get(str(n))
+        if e and elon_status(e) == 'active':
+            azolar.append(e)
+            models = m or models
+    if not azolar:
+        return None, "e'lonlar faol emas"
+    try:
+        html = guruh_post_qur({'nomUz': TASHCO_NOM.get(kalit, '')}, azolar, models, {}, rang_rasm=False, aralash=True)
+    except Exception as ex:
+        return None, f'post yasalmadi: {type(ex).__name__}'
+    j = {'chat_id': chat, 'rich_message': {'html': html}}
+    if thread:
+        j['message_thread_id'] = thread
+    try:
+        r = req.post(f'{TG_API}/sendRichMessage', json=j, timeout=30).json()
+    except Exception as ex:
+        return None, f'tarmoq: {type(ex).__name__}'
+    if r.get('ok'):
+        return (r.get('result') or {}).get('message_id'), ''
+    return None, str(r.get('description') or 'xato')[:200]
+
+
 def tashco_navbat(h, by_num=None):
     """{kalit: [(oxirgi_vaqt, -num, num)]} — hozir yuborsa bo'ladiganlar (faol, haftalik chegara o'tgan), tartibda."""
     if by_num is None:
         by_num, _ = elon_cache_hammasi()
     hozir = time.time()
     out = {k: [] for k in TASHCO_NOM}
+    tg_ichi = {n for v in _tc_tg_tirik(h, by_num).values() for n in v[1:]}   # 4869: guruh — vakili bilan bitta post
     for num, e in by_num.items():
         k = tashco_bolim(e)
-        if not k or not str(num).isdigit() or elon_status(e) != 'active' or str(num) in (h.get('reja') or {}):
+        if not k or not str(num).isdigit() or elon_status(e) != 'active' or str(num) in (h.get('reja') or {}) \
+                or str(num) in tg_ichi:
             continue
         ts = float(h['log'].get(str(num), 0) or 0)
         if hozir - ts < TASHCO_HAFTA:
@@ -9729,6 +9808,7 @@ def tashco_reja_natija(natija=None, ochirildi=None):
             if str(mid or '').isdigit() and int(mid) > 0:
                 r['h'], r['mid'] = 'ok', int(mid)
                 h['log'][num] = int(r['t'])   # haftalik chegara — chiqish vaqtidan
+                _tc_tg_log(h, num, r['t'])   # 4869: guruh a'zolari ham
                 soni += 1
             else:
                 reja.pop(num, None)
@@ -10135,7 +10215,8 @@ def _tc_tg_html(rich, chegara=1024):
 def tashco_ish_shakl(num, elon, kalit, post=None):
     """Jasurga beriladigan ish — qaysi postni qayerga forward qilish (Jasur matn yig'maydi). Yagona joy: tashco_ish_ber va
     4806.3 ko'rinishi (/tashco_kor). post — (chat, mid); berilmasa kanal posti. Yo'q — None. Hech narsa yozmaydi."""
-    post = post or (_tc_post_tanla(elon, kalit) if TASHCO_KANAL_FORWARD else None)   # 5707
+    post = post or (_tc_post_tanla(elon, kalit) if TASHCO_KANAL_FORWARD and not _tc_tg_azolar(_TC_JOY['h'] or {}, num)
+                    else None)   # 5707; 4869: guruh — kanal posti emas, guruh posti
     if not post:
         return None
     return {'num': int(num), 'nishon': TASHCO_NISHON, 'thread': TASHCO_THREAD[kalit], 'bolim': TASHCO_NOM[kalit],
@@ -10149,7 +10230,11 @@ def _tc_jasurga_post(elon, models, kalit, h):
     thread = int(((h.get('klon') or {}).get('m') or {}).get(kalit) or 0)
     if not chat or not thread or chat == TASHCO_NISHON:
         return None, 'NUSXA guruh sozlanmagan (/tashco)'
-    mid, xato = _tc_rich(chat, thread, elon, models, kalit)
+    azo = _tc_tg_azolar(h, elon.get('num')) if kalit != 'aksessuar' else []   # 4869: guruh — bitta post
+    if azo:
+        mid, xato = _429_bilan(_tc_guruh_post, chat, thread, azo, kalit)
+    else:
+        mid, xato = _tc_rich(chat, thread, elon, models, kalit)
     return (chat, mid) if mid else (None, xato)
 
 
@@ -10202,6 +10287,7 @@ def tashco_natija(num, mid, usul, xato=''):
         sinov = False
         if mid:
             _tc_qayd(h, num, kalit, mid, 'f' if usul == 'f' else 'b')
+            _tc_tg_log(h, num, time.time())   # 4869
             if not h['korildi'] and not h['sinov'].get('mid'):
                 h['sinov'] = {'num': int(num), 'mid': int(mid), 'ts': int(time.time())}
                 sinov = True
@@ -10511,6 +10597,167 @@ async def tashco_endpoint(request):
         return web.json_response(javob)
     except Exception as e:
         logger.error(f'tashco_endpoint: {type(e).__name__}: {_maxfiy(e)}')
+        return web.json_response({'ok': False, 'error': 'Server xatosi'}, status=500)
+
+
+# 4869 (Owner #3399–#3402): saytdagi ko'p tanlab «📮 TashComp'ga» — FONDA: sayt darhol ish raqamini oladi, bot 5 tadan parallel
+#   yuboradi (sahifa yopilsa ham tugaydi), sayt holatni so'rab ikonkalarni yangilaydi. Har e'lon — /tashco (klon=true) mantig'i:
+#   test emas — jadvalga `tashco` (Jasur navbati), keyin o'zimizning klon guruhga; test — faqat klon / test kanal. Haqiqiy TashComp'ga
+#   to'g'ridan-to'g'ri hech qachon. guruh=true — bir bo'limdagi 2+ e'lon klonga BITTA post va Jasur navbatida ham bitta (aksessuar — yo'q).
+TC_TOPLAM_PARALEL = 5
+TC_TOPLAM_MAX = 60
+_TC_TOPLAM = {}   # ish → {jami, tayyor, natija: {num: {ok, mid, joy, xato, bolim, tg}}, tugadi, ts, test}
+
+
+def _tc_toplam_jadval(num, bolim):
+    ok = _sheets_update({'num': int(num), 'tashco': bolim})
+    if ok:
+        with _elon_cache_lock:
+            e = _ELON_CACHE['by_num'].get(str(num))
+            if e is not None:
+                e['tashco'] = bolim
+    return ok
+
+
+def _tc_toplam_klon(nums, kalit, test, guruh):
+    """Bitta yuborish (bitta e'lon yoki guruh posti) — klonga, test bo'lsa va klon ishlamasa test kanalga. (mid, joy, xato)."""
+    h = _TC_JOY['h'] or _tc_sukut()
+    chat = tashco_klon_id()
+    thread = int(((h.get('klon') or {}).get('m') or {}).get(kalit) or 0)
+    mid, xato, joy = None, 'klon guruh sozlanmagan (/tashco)', 'klon'
+    if chat and thread:
+        if guruh:
+            mid, xato = _429_bilan(_tc_guruh_post, chat, thread, nums, kalit)
+        else:
+            mid, xato = _429_bilan(lambda: (lambda r: (r[0], r[3]))(tashco_yubor(nums[0], True, kalit)))
+    if not mid and test:
+        joy = 'test'
+        if guruh:
+            mid, xato = _429_bilan(_tc_guruh_post, kanal_tanla('sinov'), None, nums, kalit)
+        else:
+            mid, xato = _429_bilan(tashco_test_yubor, nums[0], kalit)
+    return mid, (joy if mid else ''), ('' if mid else (xato or 'xato')[:150])
+
+
+async def _tc_toplam_ish(ish, rejalar, test, guruh):
+    """rejalar — [(num, kalit)]. Fon ishi: avval jadval (test emas), keyin 5 tadan parallel yuborish."""
+    d = _TC_TOPLAM[ish]
+    sem = asyncio.Semaphore(TC_TOPLAM_PARALEL)
+
+    def yoz(nums, **kw):
+        for n in nums:
+            d['natija'][n] = dict(d['natija'].get(n) or {}, **kw)
+        d['tayyor'] = sum(1 for v in d['natija'].values() if 'ok' in v)
+
+    try:
+        if not _TC_JOY.get('yuklandi'):
+            await blok(tashco_yukla)
+        bolimlar = {}
+        for num, k in rejalar:
+            bolimlar.setdefault(k, []).append(num)
+        birlik = []   # [(nums, kalit, guruhmi)]
+        for k, ns in bolimlar.items():
+            if guruh and k != 'aksessuar' and len(ns) > 1:
+                birlik += [(ns[i:i + TC_GURUH_MAX], k, True) for i in range(0, len(ns), TC_GURUH_MAX)]
+            else:
+                birlik += [([n], k, False) for n in ns]
+        birlik = [(ns, k, g and len(ns) > 1) for ns, k, g in birlik]
+
+        async def bir(ns, k, g):
+            async with sem:
+                if not test:
+                    oklar = await asyncio.gather(*[blok(_tc_toplam_jadval, n, k) for n in ns])
+                    yomon = [n for n, ok in zip(ns, oklar) if not ok]
+                    if yomon:
+                        yoz(yomon, ok=False, xato='Jadvalga yozilmadi', bolim=k)
+                    ns = [n for n in ns if n not in yomon]
+                    g = g and len(ns) > 1
+                    if not ns:
+                        return
+                    _TC_JOY['reja_kerak'] = True
+                    if g:
+                        with _tc_qulf:
+                            if _TC_JOY['h'] is not None:
+                                _tc_tg_qoy(_TC_JOY['h'], ns)
+                        d['tg_ozg'] = True
+                mid, joy, xato = await blok(_tc_toplam_klon, ns, k, test, g)
+                yoz(ns, ok=bool(mid) or not test, mid=mid or 0, joy=joy, xato=xato, bolim=k,
+                    tg=(ns[0] if g and (mid or not test) else ''))
+                logger.info(f"tashco to'plam {ish}: {'test ' if test else ''}{','.join(ns)} → {k}"
+                            + (f" ({joy}{', guruh' if g else ''})" if mid else f' — {xato}'))
+
+        await asyncio.gather(*[bir(ns, k, g) for ns, k, g in birlik])
+        if d.get('tg_ozg'):
+            await blok(tashco_saqla)
+    except Exception as e:
+        logger.error(f'tashco toplam {ish}: {type(e).__name__}: {_maxfiy(e)}')
+        for v in d['natija'].values():
+            if 'ok' not in v:
+                v.update(ok=False, xato='Server xatosi')
+    finally:
+        d['tugadi'] = True
+        d['tayyor'] = d['jami']
+        d['sek'] = round(time.time() - d['ts'], 1)
+        logger.info(f"tashco to'plam {ish}: tugadi {d['sek']} s — "
+                    f"{sum(1 for v in d['natija'].values() if v.get('mid'))}/{d['jami']} klon/testga chiqdi")
+
+
+async def tashco_toplam_endpoint(request):
+    """4869: {initData, nums: [..], bolim: kalit | '' (har biri o'z bo'limi — bolimlar {num: kalit}), bolimlar, test, guruh}
+    → darhol {ok, ish, jami}. Yuborish fonda."""
+    try:
+        data = await request.json()
+        uid = check_init_data(data.get('initData', ''))
+        if not uid or uid != ADMIN_ID:
+            return web.json_response({'error': 'Faqat admin'}, status=401)
+        nums = [str(n).strip() for n in (data.get('nums') or []) if re.fullmatch(r'\d{1,6}', str(n).strip())]
+        nums = list(dict.fromkeys(nums))
+        if not nums or len(nums) > TC_TOPLAM_MAX:
+            return web.json_response({'ok': False, 'error': f"1–{TC_TOPLAM_MAX} ta e'lon kerak"})
+        bolim = str(data.get('bolim', '') or '').strip().lower()
+        bm = data.get('bolimlar') if isinstance(data.get('bolimlar'), dict) else {}
+        rejalar = []
+        for n in nums:
+            k = bolim or str(bm.get(n, '') or '').strip().lower()
+            if k not in TASHCO_NOM:
+                return web.json_response({'ok': False, 'error': f"№{n}: bo'lim noto'g'ri"})
+            rejalar.append((n, k))
+        test = data.get('test') is True
+        hozir = time.time()
+        for k in [k for k, v in _TC_TOPLAM.items() if v.get('tugadi') and hozir - v['ts'] > 3600]:
+            _TC_TOPLAM.pop(k, None)
+        ish = f'{int(hozir * 1000) % 100000000:x}'
+        _TC_TOPLAM[ish] = {'jami': len(nums), 'tayyor': 0, 'natija': {n: {} for n in nums}, 'tugadi': False,
+                           'ts': hozir, 'test': test}
+        asyncio.create_task(_tc_toplam_ish(ish, rejalar, test, data.get('guruh') is True))
+        return web.json_response({'ok': True, 'ish': ish, 'jami': len(nums)})
+    except Exception as e:
+        logger.error(f'tashco_toplam_endpoint: {type(e).__name__}: {_maxfiy(e)}')
+        return web.json_response({'ok': False, 'error': 'Server xatosi'}, status=500)
+
+
+async def tashco_toplam_holat_endpoint(request):
+    """4869: {initData, ish?} → {ok, holat: {jami, tayyor, natija, tugadi, sek} | None, tg: {num: vakil}}.
+    tg — saytda guruhdagi e'longa belgi (ish berilmasa ham)."""
+    try:
+        data = await request.json()
+        uid = check_init_data(data.get('initData', ''))
+        if not uid or uid != ADMIN_ID:
+            return web.json_response({'error': 'Faqat admin'}, status=401)
+        if not _TC_JOY.get('yuklandi'):
+            await blok(tashco_yukla)
+        d = _TC_TOPLAM.get(str(data.get('ish', '') or ''))
+        holat = None
+        if d:
+            holat = {k: d.get(k) for k in ('jami', 'tayyor', 'natija', 'tugadi', 'sek', 'test')}
+        tg = {}
+        with _tc_qulf:
+            for v, ns in ((_TC_JOY['h'] or {}).get('tg') or {}).items():
+                for n in ns:
+                    tg[n] = v
+        return web.json_response({'ok': True, 'holat': holat, 'tg': tg, 'topilmadi': bool(data.get('ish')) and not d})
+    except Exception as e:
+        logger.error(f'tashco_toplam_holat: {type(e).__name__}: {_maxfiy(e)}')
         return web.json_response({'ok': False, 'error': 'Server xatosi'}, status=500)
 
 
@@ -17584,6 +17831,8 @@ async def main():
     app.router.add_post('/tashco/jasur', tashco_jasur_endpoint)   # 3428: Jasur skripti — ish olish / natija
     app.router.add_post('/tashco', tashco_endpoint)               # 3428: saytdan «🏷 TashComp'ga» — TashkentComp bo'limi
     app.router.add_post('/tashco_taxmin', tashco_taxmin_endpoint)   # 3828: «⭐ mos» bo'lim taxmini
+    app.router.add_post('/tashco_toplam', tashco_toplam_endpoint)   # 4869: ko'p tanlab — fonda, 5 tadan
+    app.router.add_post('/tashco_toplam_holat', tashco_toplam_holat_endpoint)
     app.router.add_post('/tashco_kor', tashco_kor_endpoint)       # 4806.3: Proverka — TashComp ko'rinishi (faqat o'qish)
     app.router.add_post('/tashco_namuna', tashco_namuna_endpoint) # 4815: namuna — TashComp'ga ketadiganning o'zi, faqat NUSXA guruhga
     app.router.add_post('/konkurs_qayta', konkurs_qayta_endpoint)   # 3668: Mijozlar → konkurs «Qayta yozish»
