@@ -8432,13 +8432,14 @@ def _elon_tayyor_matn(res, cnt, yon=None):
 #  RASM_YUKLASH_CHAT ga ovozsiz yuboriladi, file_id olinadi, xabar DARROV
 #  o'chiriladi. file_id Elonlar jadvalidagi `rasm_file_id` ustuniga ham yoziladi (BUGUN148) — restart / deploydan keyin
 #  qayta yuklanmaydi (jadvaldan olinadi). Hali yuklanmagan
-#  e'lon — oddiy rasm kartasi (_share_result) bilan chiqadi, keyingi so'rovda rich.
+#  e'lon ro'yxatda chiqmaydi (cache_time 0), keyingi so'rovda chiqadi — 4703: boshqa ko'rinish yo'q.
 #  Yuklash faqat inline so'rov kelganda boshlanadi (BotFather'da yoqilmaguncha jim).
 #  Ma'lumot — _ELON_CACHE (G10.3) + jadvaldagi file_id (rasm_file_id).
 # ══════════════════════════════════════════════════════════════════════════
 
 INLINE_SAHIFA = 50            # Telegram: bitta javobda ≤ 50 natija
-INLINE_KUTISH = 5.0           # rasm yuklanishini kutish (s) — so'ng tayyori rich, qolgani karta
+INLINE_KUTISH = 5.0           # rasm yuklanishini kutish (s) — so'ng tayyori chiqadi, qolgani keyingi so'rovda
+INLINE_KUTISH_BITTA = 8.0     # 4703: «!#N» (Madina, bitta e'lon) — ko'proq kutiladi; Telegram javobni ~10 s kutadi
 INLINE_EKRAN = 6              # 9000: telefonda birinchi ekranga sig'adigan natija — faqat shularning rasmi kutiladi
 # BUGUN19 §1 (S130 = b + ovozsiz, 2026-09-26): rasm TEST kanalga yuklanadi (lichka toza qoladi).
 # BUGUN148 (2026-10-13, foydalanuvchi: «deploydan keyin qayta jo'natmasin, yozib qo'ysin sheets'da»): file_id Elonlar'ning
@@ -8806,10 +8807,15 @@ def rasm_navbatga(urls, ishga=True):
 
 
 def inline_natija(elon, models):
-    """Bitta e'lon — inline natija. Hamma rasmi yuklangan bo'lsa KANAL rich posti, aks holda rasm kartasi."""
+    """Bitta e'lon — inline natija: KANAL rich posti (kanal_post bilan bir xil matn va tugmalar).
+    4703 (Owner #3516): boshqa ko'rinish yo'q — rasmi hali yuklanmagan e'lon None (keyingi so'rovda chiqadi)."""
     num = _num_int(elon)
     model = (models or {}).get(str(elon.get('specId', '') or ''), {})
     rasmlar = images_of(elon)[:10]
+    kalitlar = inline_kalitlari(elon)
+    _fid_jadvaldan(elon)
+    if not rasmlar or not all(k in _RASM_FID for k in kalitlar):
+        return None
     nom = elon_nomi(elon, model, 'uz')
     xotira = elon_qavs(elon)   # BUGUN260-7: xotira + xususiyat
     rang = clean_color(elon.get('color') or '')
@@ -8818,87 +8824,19 @@ def inline_natija(elon, models):
     cycle = str(elon.get('cycle', '') or '').replace('.0', '')
     cond_uz, _cond_ru, _emoji = holati_matni(elon.get('condition', 'used') or 'used', cycle)
     izoh = ' · '.join(x for x in ((f'{narx}$' if narx else ''), cond_uz, f'№{num}') if x)
-
-    kalitlar = inline_kalitlari(elon)
-    _fid_jadvaldan(elon)
-    if rasmlar and all(k in _RASM_FID for k in kalitlar):
-        src = {u: f'tg://photo?id=r{i}' for i, u in enumerate(rasmlar)}
-        return {
-            'type': 'article',
-            'id': f'r{num}',
-            'title': sarlavha,
-            'description': izoh,
-            'thumbnail_url': _ik_olcham(rasmlar[0], 'w-200,q-70'),
-            'input_message_content': {'rich_message': {
-                'html': build_rich_html(elon, models, premium=False, rasm_src=src),
-                'media': [{'id': f'r{i}', 'media': {'type': 'photo', 'media': _RASM_FID[k]}}
-                          for i, k in enumerate(kalitlar)],
-            }},
-        }
-    return _inline_karta(num, elon, model, sarlavha, izoh)
-
-
-def _inline_karta(num, elon, model, sarlavha=None, izoh=None):
-    """Rasmi hali yuklanmagan e'lon — article (ro'yxatda sarlavha + «narx · holat · №»).
-
-    BUGUN43 (2026-09-29): ilgari bu yerda _share_result (type=photo) qaytardi. Telegram ro'yxatida
-    photo natijaning title/description'i ko'rinmaydi — «Photo» deb chiqadi (pixel 8 pro, 1-natija).
-    Endi article: xabar matni — o'sha qisqa HTML, rasm — katta havola-ko'rinish, tugma — o'sha.
-    Ulashish (savePreparedInlineMessage) _share_result'ni o'zgarishsiz ishlatadi.
-    """
-    karta = _share_result(num, elon, model)
-    if not karta:
-        return None
-    if sarlavha is None:
-        nom = elon_nomi(elon, model, 'uz')
-        xotira = elon_qavs(elon)   # BUGUN260-7: xotira + xususiyat
-        rang = clean_color(elon.get('color') or '')
-        sarlavha = nom + (f' ({xotira})' if xotira else '') + (f' {rang}' if rang else '')
-    if izoh is None:
-        narx = str(elon.get('price', '') or '').replace('.0', '')
-        cycle = str(elon.get('cycle', '') or '').replace('.0', '')
-        cond_uz, _r, _e = holati_matni(elon.get('condition', 'used') or 'used', cycle)
-        izoh = ' · '.join(x for x in ((f'{narx}$' if narx else ''), cond_uz, f'№{num}') if x)
+    src = {u: f'tg://photo?id=r{i}' for i, u in enumerate(rasmlar)}
     return {
         'type': 'article',
-        'id': karta['id'],
+        'id': f'r{num}',
         'title': sarlavha,
         'description': izoh,
-        'thumbnail_url': _ik_olcham(images_of(elon)[0], 'w-200,q-70'),   # 9000: ro'yxatda kichik rasm (rich bilan bir xil)
-        'input_message_content': {
-            'message_text': karta['caption'],
-            'parse_mode': 'HTML',
-            'link_preview_options': {'url': karta['photo_url'], 'prefer_large_media': True,
-                                     'show_above_text': True},
-        },
-        'reply_markup': karta['reply_markup'],
+        'thumbnail_url': _ik_olcham(rasmlar[0], 'w-200,q-70'),
+        'input_message_content': {'rich_message': {
+            'html': build_rich_html(elon, models, premium=False, rasm_src=src),
+            'media': [{'id': f'r{i}', 'media': {'type': 'photo', 'media': _RASM_FID[k]}}
+                      for i, k in enumerate(kalitlar)],
+        }},
     }
-
-
-# 4513 (Owner 2026-11-28): «!» so'rovi (Madina userbot) ham kanal posti ko'rinishida — rasm, kanal postining to'liq matni, tugmalar.
-#     Ilgari _inline_karta (qisqa: nom / narx · holat / E'lon №) ketardi — kanalda posti yo'q e'lonni Madina shunday yuborgan.
-#     rich_message emas (GramJS o'qiy olmaydi, 3836): build_rich_html → oddiy HTML, xarakteristika — yig'ilgan iqtibos,
-#     <tg-button> lar — reply_markup tugmalari (kanal postidagi tartibda).
-def _inline_kanal_karta(num, elon, models):
-    model = (models or {}).get(str(elon.get('specId', '') or ''), {}) if isinstance(models, dict) else {}
-    karta = _inline_karta(num, elon, model)
-    if not karta:
-        return None
-    rich = build_rich_html(elon, models or {}, premium=False)
-    qatorlar = []
-    for row in re.findall(r'(?is)<tg-button-row\b[^>]*>(.*?)</tg-button-row>', rich):
-        q = [{'text': _html.unescape(re.sub(r'<[^>]+>', '', m).strip()), 'url': _html.unescape(u)}
-             for u, m in re.findall(r'(?is)<tg-button\b[^>]*?\burl="([^"]+)"[^>]*>(.*?)</tg-button>', row)
-             if u.startswith('http')]
-        if q:
-            qatorlar.append(q)
-    rich = re.sub(r'(?is)<tg-button-row\b.*?</tg-button-row>', '', rich)
-    # xarakteristika (<details>) va izoh — yig'ilgan iqtibos, sarlavha uning birinchi qatori (4814: _tc_tg_html o'zi, TashComp bilan bir xil)
-    matn = _tc_tg_html(rich, chegara=4096)
-    karta['input_message_content'] = {**karta['input_message_content'], 'message_text': matn}
-    if qatorlar:
-        karta['reply_markup'] = {'inline_keyboard': qatorlar}
-    return karta
 
 
 def elon_cache_hammasi():
@@ -8914,11 +8852,10 @@ async def inline_javob(iq):
     """inline_query → answerInlineQuery (sahifa 50 tadan, next_offset bilan)."""
     try:
         by_num, models = await blok(elon_cache_hammasi)
-        # 3836: «!#331» — faqat karta (article + havola-ko'rinish), rich yo'q; 4513: karta matni — kanal posti (to'liq). Nega: Madina userbot'i (GramJS, LAYER 198)
-        # rich_message natijani o'qiy olmaydi — «Could not find a matching Constructor ID». Oddiy so'rov o'zgarmaydi.
+        # 4703: «!#334» — Madina userbot'i (bitta e'lon). Natija boshqalarniki kabi kanal rich posti; «!» — faqat belgi
         sorov = str(iq.get('query', '') or '')
-        faqat_karta = sorov.lstrip().startswith('!')
-        if faqat_karta:
+        bitta = sorov.lstrip().startswith('!')
+        if bitta:
             sorov = sorov.lstrip()[1:]
         topildi = inline_topish(sorov, by_num, models)
         try:
@@ -8933,34 +8870,22 @@ async def inline_javob(iq):
         urls = [k for e in sahifa for k in inline_kalitlari(e)]
         rasm_navbatga(urls)
         # 9000: faqat birinchi ekrandagilar kutiladi (navbatda ular oldinda) — «telefon» 50 ta natijada 500 rasm kutilmaydi
-        kut = [] if faqat_karta else [k for e in sahifa[:INLINE_EKRAN] for k in inline_kalitlari(e)]   # 3836: karta rasm kutmaydi
-        oxiri = time.monotonic() + INLINE_KUTISH
+        kut = [k for e in sahifa[:INLINE_EKRAN] for k in inline_kalitlari(e)]
+        oxiri = time.monotonic() + (INLINE_KUTISH_BITTA if bitta else INLINE_KUTISH)
         while any(u in _rasm_kutilmoqda for u in kut) and time.monotonic() < oxiri:
             await asyncio.sleep(0.25)
 
-        if faqat_karta:
-            natijalar = [n for n in (_inline_kanal_karta(_num_int(e), e, models) for e in sahifa) if n]   # 4513
-        else:
-            natijalar = [n for n in (inline_natija(e, models) for e in sahifa) if n]
-        hammasi_rich = all('rich_message' in n.get('input_message_content', {}) for n in natijalar)
+        natijalar = [n for n in (inline_natija(e, models) for e in sahifa) if n]
         r = await blok(req.post, f'{TG_API}/answerInlineQuery', json={
             'inline_query_id': iq.get('id'),
             'results': natijalar,
             'next_offset': keyingi,
-            'cache_time': 30 if hammasi_rich else 0,   # karta bo'lsa keyingi so'rovda rich chiqsin
+            'cache_time': 30 if len(natijalar) == len(sahifa) else 0,   # chala bo'lsa keyingi so'rovda qolgani ham chiqsin
             'is_personal': False,
         }, timeout=15)
-        # Rich natija rad etilsa (hali jonli sinalmagan) — ro'yxat bo'sh qolmasin: shu so'rovga faqat kartalar
         javob = r.json() if hasattr(r, 'json') else {}
-        if not javob.get('ok') and any('rich_message' in n.get('input_message_content', {}) for n in natijalar):
-            logger.error(f"inline rich rad etildi: {javob.get('description')} — kartalar bilan qayta")
-            # 9000: zaxira ham article karta (BUGUN43) — photo natija ro'yxatda nomsiz «Photo» bo'lib chiqardi
-            kartalar = [k for k in (_inline_karta(_num_int(e), e, (models or {}).get(str(e.get('specId', '') or ''), {}))
-                                    for e in sahifa) if k]
-            await blok(req.post, f'{TG_API}/answerInlineQuery', json={
-                'inline_query_id': iq.get('id'), 'results': kartalar, 'next_offset': keyingi,
-                'cache_time': 0, 'is_personal': False,
-            }, timeout=15)
+        if not javob.get('ok'):
+            logger.error(f"inline rich rad etildi: {javob.get('description')}")
     except Exception as ex:
         logger.error(f'inline_javob: {ex}')
 
@@ -10166,52 +10091,6 @@ def tashco_bir():
 
 
 # ── Jasur (foydalanuvchi akkaunti) — /tashco/jasur ──
-def _tc_tg_html(rich, chegara=1024):
-    """Kanal rich HTML → oddiy Telegram HTML: rasm / slayd / telefon havolasi olib tashlanadi, tugmalar — «🔗 havola»
-    qatorlari (sig'masa — tushiriladi). 4815: TashComp'ga ishlatilmaydi (u yerga kanal posti forward) — faqat inline karta."""
-    s = re.sub(r'(?is)<tg-slideshow\b.*?</tg-slideshow>', '', rich or '')
-    tugmalar = [(u, re.sub(r'<[^>]+>', '', m).strip())
-                for u, m in re.findall(r'(?is)<tg-button\b[^>]*?\burl="([^"]+)"[^>]*>(.*?)</tg-button>', s)]
-    s = re.sub(r'(?is)<tg-button-row\b.*?</tg-button-row>|<tg-button\b.*?</tg-button>|<img\b[^>]*>', '', s)
-    s = re.sub(r'(?is)<a\s+href="tel:[^"]*"[^>]*>(.*?)</a>', r'\1', s)
-    # 4814 (Owner 2026-11-28): xarakteristika (<details>) va izoh — kanal postidagidek YIG'ILGAN blok (<blockquote expandable>;
-    #     Bot API HTML ham, Jasur / Madina — GramJS HTML ham o'qiydi), sarlavha — blokning birinchi qatori.
-    #     \x01 / \x02 — blok chegarasi, teg tozalashdan omon qoladi; oxirida blockquote'ga aylanadi
-    s = re.sub(r'(?is)<details\b[^>]*>\s*<summary\b[^>]*>(.*?)</summary>(.*?)</details>',
-               lambda m: f'\x01<b>{m[1]}</b>\n{m[2]}\x02', s)
-    s = re.sub(r'(?is)<blockquote\b[^>]*>(.*?)</blockquote>', '\x01\\1\x02', s)
-    s = re.sub(r'(?i)<br\s*/?>', '\n', s)
-    s = re.sub(r'(?i)</p>|</h\d>|<hr\s*/?>', '\n\n', s)
-    # 4811: sarlavha («📋 … Характеристики») — alohida qatorda, qalin; izoh bloki tugashi — yangi paragraf
-    #     («…X4.📦 Holati» yopishardi) — 4814 dan faqat juftsiz teg qolsa
-    s = re.sub(r'(?is)<summary\b[^>]*>(.*?)</summary>', r'\n<b>\1</b>', s)
-    s = re.sub(r'(?i)</blockquote>|</details>', '\n\n', s)
-    # 4810: xarakteristika jadvali — Telegram HTML'da <table> yo'q: har qator alohida qatorga, «nom: qiymat»
-    s = re.sub(r'(?is)</t[dh]>\s*<t[dh]\b[^>]*>', ': ', s)
-    s = re.sub(r'(?i)</tr>|</?table\b[^>]*>', '\n', s)
-    s = re.sub(r'(?i)<li\b[^>]*>', '• ', s)
-    s = re.sub(r'(?i)</li>', '\n', s)
-    s = re.sub(r'(?i)<strong\b[^>]*>', '<b>', s).replace('</strong>', '</b>')
-    s = re.sub(r'(?i)<em\b[^>]*>', '<i>', s).replace('</em>', '</i>')
-    s = re.sub(r'(?is)</?(?!(?:b|i|u|s|a|code)\b)[a-z][^>]*>', '', s)
-    s = re.sub(r'(?is)<(b|i|u|s|code)\b[^>]+>', r'<\1>', s)
-    s = re.sub(r'[ \t ]+\n', '\n', s)
-    s = re.sub(r'\s*\x01\s*', '\n\n<blockquote expandable>', s)   # 4814
-    s = re.sub(r'\s*\x02\s*', '</blockquote>\n\n', s)
-    s = re.sub(r'(<blockquote expandable><b>[^\n]*</b>)\n\n', r'\1\n', s)   # sarlavha bilan ro'yxat orasida bo'sh qator yo'q
-    s = re.sub(r'\n{3,}', '\n\n', s).strip()
-    pastki = '\n'.join(f'🔗 <a href="{u}">{html_escape(_html.unescape(m))}</a>' for u, m in tugmalar if u.startswith('http'))
-    out = s + ('\n\n' + pastki if pastki else '')
-    # 4814: Telegram chegarasi — teglarsiz ko'rinadigan matn (UTF-16); HTML uzunligi bilan yig'ilgan blok bekorga yo'qolardi
-    kor = lambda t: _utf16len(_html.unescape(re.sub(r'<[^>]+>', '', t)))
-    if kor(out) <= chegara:
-        return out
-    if kor(s) <= chegara:
-        return s
-    toza = _html.unescape(re.sub(r'<[^>]+>', '', s))
-    return html_escape(toza[:chegara - 40].rstrip()) + '…'
-
-
 def tashco_ish_shakl(num, elon, kalit, post=None):
     """Jasurga beriladigan ish — qaysi postni qayerga forward qilish (Jasur matn yig'maydi). Yagona joy: tashco_ish_ber va
     4806.3 ko'rinishi (/tashco_kor). post — (chat, mid); berilmasa kanal posti. Yo'q — None. Hech narsa yozmaydi."""
@@ -11878,21 +11757,27 @@ def save_prepared_share(uid, num, eski_bot=False):
         return None, 'topilmadi'
     if elon_status(elon) in ('deleted', 'waited'):
         return None, 'yopiq'
-    natija = _share_result(num, elon, models.get(str(elon.get('specId', '') or ''), {}))
-    if not natija:
+    karta = _share_result(num, elon, models.get(str(elon.get('specId', '') or ''), {}))
+    if not karta:
         return None, 'rasmsiz'
-    try:
-        api = f'https://api.telegram.org/bot{ESKI_BOT_TOKEN}' if (eski_bot and ESKI_BOT_TOKEN) else TG_API
-        r = req.post(f'{api}/savePreparedInlineMessage', json={
-            'user_id': uid,
-            'result': natija,
-            'allow_user_chats': True,
-            'allow_group_chats': True,
-            'allow_channel_chats': True,
-        }, timeout=20).json()
-    except Exception as e:
-        logger.error(f'savePreparedInlineMessage tarmoq: {e}')
-        return None, 'tarmoq'
+    # 4703: rasmlari yuklangan faol e'lon — kanal rich posti (inline bilan bir xil); file_id shu botniki — eski bot karta
+    rich = inline_natija(elon, models) if not eski_bot and elon_status(elon) == 'active' else None
+    api = f'https://api.telegram.org/bot{ESKI_BOT_TOKEN}' if (eski_bot and ESKI_BOT_TOKEN) else TG_API
+    for natija in ([rich] if rich else []) + [karta]:
+        try:
+            r = req.post(f'{api}/savePreparedInlineMessage', json={
+                'user_id': uid,
+                'result': natija,
+                'allow_user_chats': True,
+                'allow_group_chats': True,
+                'allow_channel_chats': True,
+            }, timeout=20).json()
+        except Exception as e:
+            logger.error(f'savePreparedInlineMessage tarmoq: {e}')
+            return None, 'tarmoq'
+        if r.get('ok') or natija is karta:
+            break
+        logger.error(f"savePreparedInlineMessage rich rad etildi: {r.get('description')} — karta bilan")
     if not r.get('ok'):
         # Eng ehtimolli sabab: BotFather'da inline rejim yoqilmagan
         logger.error(f"savePreparedInlineMessage: {r.get('description')}")
