@@ -12797,7 +12797,8 @@ def _buyurtma_klava(uid, order, holat, bron_nums, b=None):
     if holat in ('yetkazildi', 'yopildi'):
         # 3420: buyurtma YAKUNLANGAN — «Yopish» majburiy qadam emas (Owner 2026-11-10: «zakaz oxiriga yetmagandek, bosish shartdek
         # turibdi»). Baho — ixtiyoriy; xohlasa «Baho so'ramay yopish» (bot 3 kundan keyin baho so'ramaydi).
-        qator.append([{'text': '✅ Yakunlandi' + (' — baho ixtiyoriy' if holat == 'yetkazildi' else ''), 'callback_data': 'bh:-'}])
+        # 4876.10: «✅ Yakunlandi — baho ixtiyoriy» belgi-tugmasi olib tashlandi — bosilsa ham yo'qolmasdi (Owner 2026-12-17, rasm 25148);
+        # yakunlangani xabar matnidagi holat qatorida («🤝 Topshirildi»).
         if holat == 'yetkazildi':
             qator.append([{'text': f"{_HOLAT_ADMIN['yopildi'][0]} {_HOLAT_ADMIN['yopildi'][1]}",
                            'callback_data': f'bh:yopildi:{uid}:{order}'}])
