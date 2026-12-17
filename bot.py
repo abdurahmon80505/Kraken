@@ -8819,7 +8819,7 @@ def inline_natija(elon, models):
     nom = elon_nomi(elon, model, 'uz')
     xotira = elon_qavs(elon)   # BUGUN260-7: xotira + xususiyat
     rang = clean_color(elon.get('color') or '')
-    sarlavha = nom + (f' ({xotira})' if xotira else '') + (f' {rang}' if rang else '')
+    sarlavha = nom if toliq_nommi(elon) else nom + (f' ({xotira})' if xotira else '') + (f' {rang}' if rang else '')   # 4805
     narx = str(elon.get('price', '') or '').replace('.0', '')
     cycle = str(elon.get('cycle', '') or '').replace('.0', '')
     cond_uz, _cond_ru, _emoji = holati_matni(elon.get('condition', 'used') or 'used', cycle)
@@ -11710,7 +11710,7 @@ def _share_result(num, elon, model):
     cycle = str(elon.get('cycle', '') or '').replace('.0', '')
     cond_uz, _cond_ru, _emoji = holati_matni(elon.get('condition', 'used') or 'used', cycle)
 
-    sarlavha = nom + (f' ({xotira})' if xotira else '') + (f' {rang}' if rang else '')
+    sarlavha = nom if toliq_nommi(elon) else nom + (f' ({xotira})' if xotira else '') + (f' {rang}' if rang else '')   # 4805
     narx_qatori = 'Sotildi' if elon_status(elon) == 'sold' else f'{narx}$'
 
     caption = (f'<b>{html_escape(sarlavha)}</b>\n'
