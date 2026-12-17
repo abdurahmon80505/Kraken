@@ -60,6 +60,9 @@ SHEET_URL = os.environ.get('SHEET_URL', '')
 # shu kalit bilan beriladi — brauzerdan (saytdan) so'ralsa bo'sh qaytadi.
 # Qiymat Render env'da va Apps Script Script Properties'da BIR XIL bo'lishi shart.
 API_KEY = os.environ.get('API_KEY', '')
+# 6209 (Owner 2026-12-13): OLX'ga Sardor o'zi chiqaradi — guruhdagi «🛒 OLX» mavzusiga matn + albom yuborilmaydi.
+# Qayta yoqish — Render'da OLX_ALBOM=1 (mavzuning o'zi o'chirilmaydi).
+OLX_ALBOM = os.environ.get('OLX_ALBOM', '0') == '1'
 
 # ── ImageKit (saytdagi bilan bir xil — barqaror rasm hosting) ──
 IK_PRIVATE_KEY = os.environ.get('IK_PRIVATE_KEY', '')
@@ -3178,6 +3181,8 @@ def olx_albom(num, jim=False):
     """A26: OLX bo'limiga (guruh «🛒 OLX» mavzusi; guruh yo'q — admin lichkasi) OLX matni + ODDIY albom (rich emas) —
     rasmlar suv belgisi bilan, OLX'ga bittalab saqlab joylash uchun. jim=True — bildirishnomasiz (tahrirdan keyin qayta).
     (True, '') / (False, xato)."""
+    if not OLX_ALBOM:
+        return False, "OLX bo'limiga yuborish o'chirilgan"
     try:
         elon, models = elon_cache_get(num)
         if not elon:
