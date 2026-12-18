@@ -63,6 +63,10 @@ API_KEY = os.environ.get('API_KEY', '')
 # 6209 (Owner 2026-12-13): OLX'ga Sardor o'zi chiqaradi — guruhdagi «🛒 OLX» mavzusiga matn + albom yuborilmaydi.
 # Qayta yoqish — Render'da OLX_ALBOM=1 (mavzuning o'zi o'chirilmaydi).
 OLX_ALBOM = os.environ.get('OLX_ALBOM', '0') == '1'
+# 4881 (Owner #3648, 2026-12-18): tovar endi faqat Ombordan chiqadi — admin botga rasm / albom yuborsa yangi e'lon ochilmaydi.
+# Qayta yoqish — Render'da RASM_ELON=1. Boshqa rasm oqimlari (konkurs sovrini, «🖼 Rasmlar» mavzusi, chek) — o'z yo'lida.
+RASM_ELON = os.environ.get('RASM_ELON', '0') == '1'
+_RASM_ELON_YOPIQ_ALBOM = {}   # media_group_id → vaqt: albomga bitta javob
 
 # ── ImageKit (saytdagi bilan bir xil — barqaror rasm hosting) ──
 IK_PRIVATE_KEY = os.environ.get('IK_PRIVATE_KEY', '')
@@ -8389,7 +8393,18 @@ def _save_konkurs_photos(chat_id, file_ids):
 async def handle_admin_photo(chat_id, file_id, media_group_id, mid=0):
     """Admin rasm yuborsa — chala elon yaratadi.
     Albom (media group) bo'lsa, barcha rasmlar to'planguncha kutadi (BUGUN252: _albom_bolak — qayta boshlanuvchi taymer,
-    maks. ALBOM_MAKS; tartib — message_id). MS3.2: guruhning «Rasm · …» mavzusidan kelsa — e'lon o'sha bo'limniki."""
+    maks. ALBOM_MAKS; tartib — message_id). MS3.2: guruhning «Rasm · …» mavzusidan kelsa — e'lon o'sha bo'limniki.
+    4881: RASM_ELON o'chiq (sukut) — e'lon ochilmaydi, bitta qator javob (albomga bir marta)."""
+    if not RASM_ELON:
+        if media_group_id:
+            hozir = time.time()
+            for k in [k for k, t in _RASM_ELON_YOPIQ_ALBOM.items() if hozir - t > 600]:
+                _RASM_ELON_YOPIQ_ALBOM.pop(k, None)
+            if media_group_id in _RASM_ELON_YOPIQ_ALBOM:
+                return
+            _RASM_ELON_YOPIQ_ALBOM[media_group_id] = hozir
+        await blok(send_msg, chat_id, "Tovar endi Ombordan qo'shiladi")
+        return
     if media_group_id:
         _albom_bolak(media_group_id, chat_id, mid, file_id, 'elon')
     else:
