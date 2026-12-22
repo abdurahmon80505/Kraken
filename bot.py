@@ -3820,6 +3820,7 @@ def kanal_sinxron(eski, yangi):
             send_msg(admin_joy('post'), f"🆕 №{num} saytga chiqdi. Kanalga o'zi yuborilmaydi — yuborasizmi?\nKanal: {elon_kanali(num)}",
                      {"inline_keyboard": [[{"text": "📣 Kanalga yuborish", "callback_data": f"apost:{num}"},
                                            {"text": "❌ Kerak emas", "callback_data": f"apost_no:{num}"}]]})
+            _fonda(kanal_karta_och, [str(num)])   # 4894: kartasi ham `Kanal` varag'ida (yuborilmaydi)
             return 'taklif'
         return ''
     except Exception as e:
@@ -3921,6 +3922,12 @@ def guruh_test_rejim():
 def guruh_kanali(azolar, models):
     """Guruh posti qaysi kanalga (GURUH_KANAL_ID; 3227 — KANAL_YOLI['guruh'])."""
     return kanal_tanla('guruh', post_yonalish(azolar[0], models) if azolar else None)
+
+
+def guruh_aks_mi(azolar, models):
+    """4894: rang guruhi — mobil aksessuar (hamma a'zosi)? Bunday guruh posti kanalga emas, aksessuar guruhi mavzusiga (6209)."""
+    return bool(azolar) and not guruh_test_rejim() and all(
+        elon_turi(e, models) in TOPLAM_TURLAR and post_yonalish(e, models) == 'mobile' for e in azolar)
 
 
 def post_havola(chat, mid):
@@ -4289,17 +4296,18 @@ def _guruh_yubor(gid, alohida):
     if GURUH_RANG_RASM and not guruh_rasm_bormi(g, azolar):
         return None, _guruh_rasmsiz_xabar(g, azolar, models), ''
     eski = guruh_kanal_oqi(g)
-    chat = guruh_kanali(azolar, models)
-    kd = {'k': chat, 'm': None, 't': int(time.time()), 'r': dict(eski.get('r') or {}) if eski.get('k') == chat else {}}
+    chat = (aks_mavzu(azolar[0], models) if guruh_aks_mi(azolar, models) else None) or guruh_kanali(azolar, models)
+    kd = {'k': str(int(chat)) if isinstance(chat, Joy) else chat, 'm': None, 't': int(time.time())}
+    kd['r'] = dict(eski.get('r') or {}) if eski.get('k') == kd['k'] else {}
     html = guruh_post_qur(g, azolar, models, {})   # havolalar hozircha saytga (alohida — rang postlaridan keyin tahrir)
     mid, xato = _429_bilan(send_rich, chat, html)
     if not mid:
         return None, xato, ''
     kd['m'] = int(mid)
     guruh_kanal_yoz(gid, kd, alohida=None if alohida else False)
-    if eski.get('m') and (eski['k'], eski['m']) != (chat, kd['m']):
+    if eski.get('m') and (eski['k'], eski['m']) != (kd['k'], kd['m']):
         _eski_ochir([(None, eski['k'], eski['m'])], f"Guruh «{_guruh_nomi(g, azolar, models)}»", eski.get('t'))
-    return kd['m'], '', post_havola(chat, kd['m'])
+    return kd['m'], '', post_havola(kd['k'], kd['m'])
 
 
 def guruh_yubor(gid, alohida=False):
@@ -4404,6 +4412,107 @@ def kanal_kor_html(num, yonalish=None):
     if 'olx' in elon_yonalishlar(elon, models):
         return None, "OLX e'loni kanalga chiqmaydi"
     return build_rich_html(elon, models, premium=False, yonalish=post_yonalish(elon, models, tanlangan=yonalish)), ''
+
+
+# ── 4894: `Kanal` varag'i kartasi — post qanday ketsa, shunday yig'iladi; hech qayerga yuborilmaydi ──
+
+def kanal_karta_qayer(elon, models):
+    """Karta qayerga chiqadi (matn): mobil aksessuar — «Aksessuar guruhi / mavzu», boshqasi — o'z kanal(lar)i. Mavzu OCHILMAYDI."""
+    aks = elon_turi(elon, models) in TOPLAM_TURLAR and aks_guruh()
+    yon = post_yonalish(elon, models)
+    out = []
+    for y in [yon] + [y for y in elon_yonalishlar(elon, models) if y in YON_KANAL and y != yon]:
+        nom = 'Aksessuar guruhi / ' + aks_mavzu_kalit(elon, models)[1] if aks and y == 'mobile' else kanal_nomi(kanal_tanla('elon', y))
+        if nom not in out:
+            out.append(nom)
+    return ', '.join(out)
+
+
+def _karta_narx(azolar):
+    n = sorted({x for x in map(_narx_son, azolar) if x and x > 0})
+    return '' if not n else f'{n[0]:g}$' if len(n) == 1 else f'{n[0]:g}–{n[-1]:g}$'
+
+
+def _karta_nomi(e, models):
+    return elon_nomi(e, models.get(str(e.get('specId', '') or ''), {}))
+
+
+def kanal_karta_qatori(azolar, models, gid=''):
+    """Bitta karta qatori (Apps Script kartaOch, joy='kanal'). gid — rang guruhi: matni guruh postiniki."""
+    g = (_ELON_CACHE.get('guruhlar') or {}).get(gid) if gid else None
+    rasm = list(dict.fromkeys(u for e in azolar for u in (images_of(e) if len(azolar) == 1 else images_of(e)[:1])))
+    if g:
+        html, nomi = guruh_post_qur(g, azolar, models, {}), _guruh_nomi(g, azolar, models)
+    elif len(azolar) == 1:
+        html = build_rich_html(azolar[0], models, premium=False, yonalish=post_yonalish(azolar[0], models))
+        nomi = _karta_nomi(azolar[0], models)
+    else:
+        html, nomi = build_toplam_html(azolar, models), ' + '.join(dict.fromkeys(_karta_nomi(e, models) for e in azolar))
+    specs = list(dict.fromkeys(str((models.get(str(e.get('specId', '') or ''), {}) or {}).get('specUz') or '').strip() for e in azolar))
+    narx = _karta_narx(azolar)
+    kam = [n for n, bor in (('nomi', nomi), ('narxi', narx), ('rasmi', rasm), ('matni uzun', len(html or '') <= KARTA_MATN_MAX)) if not bor]
+    x = {'num': [_gnum(e) for e in azolar], 'nomi': nomi, 'narx': narx, 'spec': '\n\n'.join(s for s in specs if s), 'izoh': html or '',
+         'rasm': rasm, 'qayer': kanal_karta_qayer(azolar[0], models), 'kam': kam}
+    m = guruh_kanal_oqi(g).get('m') if g else None
+    if m:
+        x['post'] = str(m)
+    return x
+
+
+KARTA_MATN_MAX = 9000   # AppScript KARTA_KOR.izoh
+
+
+def kanal_karta_royxat(nums, guruh=False):
+    """Nomerlar → (karta qatorlari, [{'num', 'sabab'}]). Rang guruhi — bitta karta; kanalda bitta postda turganlari — bitta karta;
+    guruh=True — qolganlari har joyga (kanal / mavzu) bitta karta, aks holda har biri alohida."""
+    toda, otkazildi, models = {}, [], {}
+    for n in dict.fromkeys(str(x) for x in nums):
+        e, md = elon_cache_get(n)
+        models = md or models
+        st = elon_status(e) if e else 'deleted'
+        post = str(e.get('channel_message_id', '') or '').strip() if e and kanal_msg_id(e) else ''
+        if st in ('deleted', 'waited'):
+            otkazildi.append({'num': int(n), 'sabab': "topilmadi yoki chala / o'chirilgan"})
+        elif 'olx' in elon_yonalishlar(e, models):
+            otkazildi.append({'num': int(n), 'sabab': "OLX e'loni kanalga chiqmaydi"})
+        elif st == 'sold' and not post:
+            otkazildi.append({'num': int(n), 'sabab': 'sotilgan'})
+        else:
+            gid = guruh_idsi(e)
+            if gid and gid in (_ELON_CACHE.get('guruhlar') or {}):
+                k = ('g', gid)
+            elif post:
+                k = ('p', post)
+            else:
+                k = ('q', kanal_karta_qayer(e, models)) if guruh else ('n', n)
+            toda.setdefault(k, []).append(e)
+    out = []
+    for (tur, kalit), azolar in toda.items():
+        if tur == 'g':
+            azolar = guruh_ol(kalit)[1] or azolar
+        elif len(azolar) > 1:
+            azolar.sort(key=lambda e: _tur_kalit(e, models))
+        out.append(kanal_karta_qatori(azolar, models, kalit if tur == 'g' else ''))
+    return out, otkazildi
+
+
+def kanal_karta_och(nums, guruh=False):
+    """`Kanal` varag'ida karta ochadi — kanalga / guruhga HECH NARSA yuborilmaydi. (natija ro'yxati yoki None, xato, o'tkazilganlar)."""
+    try:
+        royxat, otkazildi = kanal_karta_royxat(nums, guruh)
+        if not royxat:
+            return None, "karta ochiladigan e'lon yo'q", otkazildi
+        if not SHEET_URL:
+            return None, 'jadval ulanmagan', otkazildi
+        r = req.post(SHEET_URL, data=json.dumps({'action': 'kartaOch', 'joy': 'kanal', 'key': API_KEY, 'royxat': royxat}),
+                     headers={'Content-Type': 'text/plain'}, timeout=60)
+        d = r.json()
+        if not d.get('ok'):
+            return None, str(d.get('msg') or d.get('error') or 'jadvalga yozilmadi')[:200], otkazildi
+        return d.get('natija') or [], '', otkazildi
+    except Exception as e:
+        logger.error(f'kanal_karta_och: {type(e).__name__}')   # URL / kalit logga tushmasin
+        return None, 'jadvalga yozilmadi', []
 
 
 def kanal_sinov_toplam(nums):
@@ -4570,7 +4679,7 @@ def _navbat_kanallari(x):
     """Shu narsa qaysi kanal(lar)ga tushadi."""
     if x.get('gid'):
         _, azolar, models = guruh_ol(x['gid'])
-        return {guruh_kanali(azolar, models)}
+        return {(aks_guruh() if guruh_aks_mi(azolar, models) else 0) or guruh_kanali(azolar, models)}
     elon, models = elon_cache_get(x['num'])
     return {kanal_tanla('elon', y) for y in elon_yonalishlar(elon, models) if y in YON_KANAL} or {kanal_tanla('elon')}
 
@@ -17543,6 +17652,27 @@ async def kanal_toplam_endpoint(request):
         return web.json_response({'error': str(e)}, status=500)
 
 
+async def kanal_karta_endpoint(request):
+    """4894: «Telegramga chiqar» → `Kanal` varag'ida karta (yuborilmaydi). Faqat admin.
+    {initData, nums: [248, …], guruh: bool} → {ok, natija: [{karta, num, bor | yangi, bosqich}], otkazildi}."""
+    try:
+        data = await request.json()
+        uid = check_init_data(data.get('initData', ''))
+        if not uid or uid != ADMIN_ID:
+            return web.json_response({'error': 'Faqat admin'}, status=401)
+        nums = data.get('nums')
+        if not isinstance(nums, list) or not 1 <= len(nums) <= 50:
+            return web.json_response({'error': "1–50 ta e'lon tanlang"}, status=400)
+        nums = [str(n).strip() for n in nums]
+        if not all(re.fullmatch(r'[0-9]{1,6}', n) for n in nums):
+            return web.json_response({'error': 'Nomer notogri'}, status=400)
+        natija, xato, otkazildi = await blok(kanal_karta_och, nums, data.get('guruh') is True)
+        return web.json_response({'ok': natija is not None, 'natija': natija or [], 'error': xato, 'otkazildi': otkazildi})
+    except Exception as e:
+        logger.error(f'kanal_karta_endpoint: {type(e).__name__}')
+        return web.json_response({'error': 'Server xatosi'}, status=500)
+
+
 async def kanal_guruh_endpoint(request):
     """BUGUN251: saytdagi rang guruhi bloki — «📣 Kanalga» / «🔄 Qayta yuborish» / «🎨 Ranglarni alohida yuborish» va
     guruh o'zgargandan keyingi tahrir. Faqat admin (initData).
@@ -17751,6 +17881,7 @@ async def main():
     app.router.add_post('/tashco_namuna', tashco_namuna_endpoint) # 4815: namuna — TashComp'ga ketadiganning o'zi, faqat NUSXA guruhga
     app.router.add_post('/konkurs_qayta', konkurs_qayta_endpoint)   # 3668: Mijozlar → konkurs «Qayta yozish»
     app.router.add_post('/kanal_toplam', kanal_toplam_endpoint)   # B29: saytda belgilanganlar → bitta to'plam posti
+    app.router.add_post('/kanal_karta', kanal_karta_endpoint)     # 4894: `Kanal` varag'ida karta (yuborilmaydi)
     app.router.add_post('/kanal_guruh', kanal_guruh_endpoint)     # BUGUN251: rang guruhi posti
     app.router.add_get('/health', health)
     app.router.add_route('OPTIONS', '/{path_info:.*}', lambda r: web.Response())
