@@ -18444,6 +18444,17 @@ async def kanal_guruh_endpoint(request):
         return web.json_response({'error': str(e)}, status=500)
 
 
+async def qongiroq(request):
+    """Owner #4083: «Qo'ng'iroq qilish» tugmasi. Telegram tugmasi `tel:` havolani olmaydi — sahifa terish oynasini o'zi ochadi."""
+    tel = re.sub(r'[^\d+]', '', ALOQA_TEL)
+    return web.Response(content_type='text/html', charset='utf-8', text=f'''<!doctype html><html lang="uz"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light dark">
+<title>Nuqta tech</title><style>
+body{{margin:0;min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:24px;font-family:Inter,system-ui,sans-serif;background:light-dark(#fff,#111);color:light-dark(#111,#fff)}}
+b{{font-size:28px;white-space:nowrap}}a{{background:#1f9d55;color:#fff;text-decoration:none;font-size:20px;font-weight:600;padding:16px 32px;border-radius:16px}}
+</style></head><body><b>{html_escape(ALOQA_TEL)}</b><a href="tel:{tel}">Qo'ng'iroq qilish</a>
+<script>location.href="tel:{tel}"</script></body></html>''')
+
 async def health(request):
     return web.json_response({'status': 'ok'})
 
@@ -18612,6 +18623,7 @@ async def main():
     app.router.add_post('/sardor', sardor_endpoint)     # 4909: Sardor sayti navbati
     app.router.add_post('/kanal_guruh', kanal_guruh_endpoint)     # BUGUN251: rang guruhi posti
     app.router.add_get('/health', health)
+    app.router.add_get('/qongiroq', qongiroq)     # Owner #4083
     app.router.add_route('OPTIONS', '/{path_info:.*}', lambda r: web.Response())
     runner = web.AppRunner(app)
     await runner.setup()
