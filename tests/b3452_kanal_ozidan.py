@@ -68,18 +68,21 @@ r = bot.kanal_sinxron(dict(e), e)
 assert r == 'tahrir' and not yuborildi and 'Yangi post yuborilmadi' in xabarlar[0], (r, yuborildi, xabarlar)
 assert not yozildi
 
-# 5) Yangi telefon — avto-post YO'Q, faqat tugmali taklif
+# 5) Yangi telefon — hech narsa yuborilmaydi va so'ralmaydi: kartasi Sardor saytida kutadi (4909)
 tozala()
+kartalar = []
+bot.kanal_karta_och = lambda *a, **k: kartalar.append(a)
+asl_fonda, bot._fonda = bot._fonda, lambda fn, *a: fn(*a)
 e = elon(6011, '')
 r = bot.kanal_sinxron(None, e)
-assert r == 'taklif' and not yuborildi and 'yuborasizmi' in xabarlar[0], (r, yuborildi, xabarlar)
+assert not yuborildi and not xabarlar and kartalar, (r, yuborildi, xabarlar, kartalar)
+bot._fonda = asl_fonda
 
-# 6) Owner tugmani bosdi → shunda yuboriladi; «Kerak emas» → yo'q
+# 6) Eski taklif xabaridagi tugma — endi yubormaydi (4909)
 tozala()
 bot.avto_post_tugma(1, 5, 'apost_no:6011')
-assert not yuborildi
 bot.avto_post_tugma(1, 5, 'apost:6011')
-assert yuborildi == [('kanal_post', 6011)], yuborildi
+assert not yuborildi, yuborildi
 
 # 7) Tomchi va TashkentComp avto — o'chiq
 assert bot.TOMCHI_YOQIQ is False and bot.KANAL_TOMCHI_BOSHI == ''

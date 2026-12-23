@@ -2987,6 +2987,7 @@ def kanal_rich_yubor(num, elon, models, chat, message_id=None, kollaj=False, yon
     """Kanal posti — yangi (message_id=None: send_rich → (mid, xato)) yoki tahrir (edit_rich → (ok, xato)).
     file_id rad etilsa — manzillar bilan qayta. Manzillar bilan ketsa — natijadagi file_id'lar olinadi, jadvalga yoziladi.
     tugma, ovozsiz — yangi xabar uchun (3238: Kollajlar mavzusidagi nusxa)."""
+    elon, models = _karta_ustiga(elon, models, 'kanal')   # 4909: Sardorda qo'lda o'zgargani
     html, media, manbalar = kanal_rich(elon, models, kollaj=kollaj, yonalish=yonalish)
 
     def yubor(h, md, jv):
@@ -3454,11 +3455,172 @@ def toplam_seriya(items, models_by_id):
     return (uz, str(ser.get('labelRu') or uz).strip()) if uz else None
 
 
+# ── 4909: Sardor saytida qo'lda o'zgargan karta (nomi, narxi, tavsifi, rasmi) — post o'sha holida chiqadi.
+#    Manba — Store varag'i (Kanal / TashComp), `qolda` — qo'lda o'zgargan maydonlar. O'qilmasa — oxirgi nusxa. ──
+KARTA_KESH_S = 600
+_KARTALAR = {j: {'r': [], 't': 0.0, 'u': 0.0} for j in ('kanal', 'tc')}
+_KARTALAR_QULF = threading.Lock()
+
+
+def kartalar_yukla(joy, eskisi_s=0):
+    """Store kartalari → xotira. True — eskisi_s dan yangi nusxa bor."""
+    k = _KARTALAR[joy]
+    with _KARTALAR_QULF:
+        if eskisi_s and time.time() - k['t'] < eskisi_s:
+            return True
+        k['u'] = time.time()
+        d = _kk_sheet('kartalarOl', timeout=60, joy=joy)
+        r = ((d or {}).get('kartalar') or {}).get(joy) if d and d.get('ok') else None
+        if not isinstance(r, list):
+            return False
+        k['r'], k['t'] = [x for x in r if isinstance(x, dict)], time.time()
+        return True
+
+
+def _karta_num(k):
+    v = k.get('num')
+    return {int(n) for n in (v if isinstance(v, list) else re.findall(r'\d+', str(v or ''))) if str(n).isdigit()}
+
+
+def karta_top(joy, nums, yangila=True):
+    """Shu e'lon(lar) kartasi yoki None. Guruhda a'zosi o'zgargan bo'lsa — eng ko'p mos kelgani."""
+    k = _KARTALAR[joy]
+    if yangila and time.time() - k['t'] > KARTA_KESH_S and time.time() - k['u'] > 60:
+        if k['t']:
+            _fonda(kartalar_yukla, joy)
+        else:
+            kartalar_yukla(joy, KARTA_KESH_S)
+    t = {int(n) for n in nums if str(n).isdigit()}
+    eng, soni = None, 0
+    for x in k['r']:
+        a = _karta_num(x)
+        if a == t:
+            return x
+        if len(t) > 1 and len(a) > 1 and len(a & t) > soni:
+            eng, soni = x, len(a & t)
+    return eng if soni * 2 > len(t) else None
+
+
+def _karta_qolda(k):
+    """Qo'lda o'zgargan maydonlar: {nomi, narx (son), spec, rasm: [url]}."""
+    if not k:
+        return {}
+    try:
+        q = json.loads(k.get('qolda') or '{}')
+    except (TypeError, ValueError):
+        return {}
+    if not isinstance(q, dict):
+        return {}
+    out = {}
+    for m in ('nomi', 'spec'):
+        v = str(k.get(m) or '').strip()
+        if m in q and v:
+            out[m] = v
+    if 'narx' in q:
+        sonlar = re.findall(r'\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?', str(k.get('narx') or ''))
+        if len(sonlar) == 1:
+            out['narx'] = float(re.sub(r'[ \u00a0]', '', sonlar[0]).replace(',', '.'))
+    if 'rasm' in q:
+        r = k.get('rasm')
+        r = [u.strip() for u in (r if isinstance(r, list) else str(r or '').split('\n')) if str(u).strip()]
+        if r:
+            out['rasm'] = r
+    return out
+
+
+def _rasm_belgili(rasmlar, azolar):
+    """Karta rasmlari toza havola — suv belgisi joyi (#nb=) e'londagi asl rasmdan qaytariladi."""
+    asl = {belgi_ajrat(u)[0]: u for e in azolar for u in _images_xom(e)}
+    return [asl.get(belgi_ajrat(u)[0], u) for u in rasmlar]
+
+
+def _narx_qoy(e, narx):
+    e['price'], e['oldPrice'] = f'{narx:g}', ''
+
+
+def _spec_qoy(models, azolar, spec):
+    models = dict(models)
+    for e in azolar:
+        sid = str(e.get('specId', '') or '')
+        models[sid] = dict(models.get(sid) or {}, specUz=spec, specRu=spec)
+    return models
+
+
+def _karta_ustiga(elon, models, joy):
+    """Bitta e'lon posti: (elon, models) nusxasi — qo'lda o'zgargani bilan. O'zgarmagan bo'lsa — o'zi."""
+    q = _karta_qolda(karta_top(joy, [_gnum(elon)]))
+    if not q:
+        return elon, models
+    e = dict(elon)
+    if 'nomi' in q:
+        e['nameUz'], e['nameRu'], e['toliqNom'] = q['nomi'], q['nomi'], '1'
+    if 'narx' in q:
+        _narx_qoy(e, q['narx'])
+    if 'rasm' in q:
+        e['images'] = _rasm_belgili(q['rasm'], [elon])
+    return e, _spec_qoy(models, [e], q['spec']) if 'spec' in q else models
+
+
+def _guruh_ustiga(g, azolar, models, joy):
+    """Guruh posti (rang guruhi yoki TashComp guruhi) — qo'lda o'zgargani bilan."""
+    if not azolar or (joy != 'tc' and not (g or {}).get('id')):
+        return g, azolar, models
+    q = _karta_qolda(karta_top(joy, [_gnum(e) for e in azolar]))
+    if not q:
+        return g, azolar, models
+    g = dict(g)
+    if 'nomi' in q:
+        g['nomUz'] = g['nomRu'] = q['nomi']
+    if 'rasm' in q:
+        g['rasmlar'] = _rasm_belgili(q['rasm'], azolar)
+    if 'narx' in q:
+        azolar = [dict(e) for e in azolar]
+        for e in azolar:
+            _narx_qoy(e, q['narx'])
+    return g, azolar, _spec_qoy(models, azolar, q['spec']) if 'spec' in q else models
+
+
+def _toplam_ustiga(items, models):
+    """To'plam posti (guruhsiz bir nechta e'lon): nomlar «A + B», rasmlar — e'lonlar tartibida."""
+    if len(items) < 2:
+        return items, models
+    k = karta_top('kanal', [_gnum(e) for e in items])
+    q = _karta_qolda(k)
+    if not q or _karta_num(k) != {_gnum(e) for e in items}:
+        return items, models
+    tart = [int(n) for n in k['num']] if isinstance(k.get('num'), list) else [_gnum(e) for e in items]
+    nomlar = [x.strip() for x in q.get('nomi', '').split(' + ')]
+    out = []
+    for e in items:
+        i, e = tart.index(_gnum(e)), dict(e)
+        if 'nomi' in q and len(nomlar) in (1, len(items)):
+            e['nameUz'] = e['nameRu'] = nomlar[i if len(nomlar) > 1 else 0]
+            e['toliqNom'] = '1'
+        if 'narx' in q:
+            _narx_qoy(e, q['narx'])
+        if 'rasm' in q and len(q['rasm']) == len(items):
+            e['images'] = _rasm_belgili([q['rasm'][i]], [e])
+        out.append(e)
+    return out, _spec_qoy(models, out, q['spec']) if 'spec' in q else models
+
+
+def karta_belgila(joy, royxat):
+    """Store kartasiga natija (post) yoki yangi matn. royxat — [{num: [...], ...}]."""
+    try:
+        r = req.post(SHEET_URL, data=json.dumps({'action': 'kartaMosla', 'joy': joy, 'key': API_KEY, 'royxat': royxat}),
+                     headers={'Content-Type': 'text/plain'}, timeout=60)
+        return bool((r.json() or {}).get('ok'))
+    except Exception as e:
+        logger.error(f'karta_belgila {joy}: {type(e).__name__}')   # URL / kalit logga tushmaydi
+        return False
+
+
 def build_toplam_html(items, models_by_id, kollaj=False):
     """To'plam posti — A17 (a) QISQA e'lon (BUGUN31; ilgari 50 ta e'lon nomma-nom — «chuvalchangdek po'ta»):
     rasm (slayd 10 tagacha / kollaj 4), «📦 Yangi keldi», «N ta tovar · min–max$»;
     5 tagacha — har biri bir qator (№, nom, narx), ko'p bo'lsa — tur bo'yicha soni; to'liq ro'yxat saytda.
     Tugmalar — postdagi turlar bo'limi (startapp=<tab>) + «Saytni ochish»."""
+    items, models_by_id = _toplam_ustiga(items, models_by_id)   # 4909
     rasmlar, src = [], {}
     for e in items:
         r = rasm_joylari(e)
@@ -3858,10 +4020,7 @@ def kanal_sinxron(eski, yangi):
         _, models = elon_cache_get(num)
         yangi_elon = eski is None or elon_status(eski) == 'waited'
         if st == 'active' and yangi_elon and elon_turi(yangi, models) in AVTO_POST_TURLAR and not kanaldan_ochirilganmi(yangi):
-            # 3452: avto-post YO'Q — faqat taklif; Owner «📣 Kanalga yuborish» ni bossa ketadi
-            send_msg(admin_joy('post'), f"🆕 №{num} saytga chiqdi. Kanalga o'zi yuborilmaydi — yuborasizmi?\nKanal: {elon_kanali(num)}",
-                     {"inline_keyboard": [[{"text": "📣 Kanalga yuborish", "callback_data": f"apost:{num}"},
-                                           {"text": "❌ Kerak emas", "callback_data": f"apost_no:{num}"}]]})
+            # 3452 / 4909: avto-post YO'Q, taklif tugmasi ham — Owner Sardor saytidan o'zi yuboradi
             _fonda(kanal_karta_och, [str(num)])   # 4894: kartasi ham `Kanal` varag'ida (yuborilmaydi)
             return 'taklif'
         return ''
@@ -3888,33 +4047,14 @@ def kanaldan_ochirildi_belgila(num):
 
 
 def avto_post_tugma(chat, msg_id, data):
-    """3452: «📣 Kanalga yuborish» / «❌ Kerak emas» (kanal_sinxron taklifi). Owner bosdi — endi yuboriladi."""
-    ok = data.startswith('apost:')
+    """4909: eski taklif xabaridagi tugmalar — endi yubormaydi (kanalga faqat Sardor saytidan)."""
     try:
-        num = int(data.split(':', 1)[1])
-    except Exception:
-        return
-    try:   # tugma bir marta — ikkinchi bosish ikkinchi post yubormasin
         req.post(f'{TG_API}/editMessageReplyMarkup', json={'chat_id': chat, 'message_id': msg_id,
                                                            'reply_markup': {"inline_keyboard": []}}, timeout=10)
     except Exception as e:
         logger.error(f'avto_post_tugma: {type(e).__name__}')
-    if not ok:
-        send_msg(chat, f"❌ №{num} kanalga yuborilmadi (kerak emas).")
-        return
-    elon, _ = elon_cache_get(num)
-    if not elon or elon_status(elon) != 'active':
-        send_msg(chat, f"⚠️ №{num} hozir faol emas — yuborilmadi.")
-        return
-    if kanal_msg_id(elon):
-        send_msg(chat, f"ℹ️ №{num} kanalda allaqachon bor — qayta yuborilmadi.")
-        return
-    mid, xato = kanal_post(num)
-    if mid:
-        send_msg(chat, f"📣 №{num} kanalga chiqdi (id {mid}) — {elon_kanali(num)}")
-        kollaj_nusxa_fonda(mid)
-    else:
-        send_msg(chat, f"⚠️ №{num} kanalga chiqmadi: <code>{html_escape(xato)}</code>")
+    if data.startswith('apost:'):
+        send_msg(chat, "Kanalga endi Sardor saytidan yuboriladi.")
 
 
 # ══════════════════════════════════════════════════════════════════════════
@@ -4115,6 +4255,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, rang_rasm=None, sarlavha_r
     """Guruh posti HTML (rich). havolalar — {num: rang posti havolasi}; yo'q rang — saytga (startapp=elon_<num>).
     rang_rasm — 3435 ko'rinishi (har rang blokida o'z rasmi); None — GURUH_RANG_RASM. Juft guruhda doim o'chiq.
     aralash=True — 4869: TashComp guruhi (turli e'lonlar) — har qatorda o'z nomi, narxi va havolasi."""
+    g, azolar, models = _guruh_ustiga(g, azolar, models, joy)   # 4909
     havolalar = havolalar or {}
     # 3189 (A55): juft guruh — telefon + g'ilof / aksessuar (rang emas): «…$ dan» yo'q, har qatorda o'z nomi va narxi
     if aralash is None:
@@ -4128,10 +4269,10 @@ def guruh_post_qur(g, azolar, models, havolalar=None, rang_rasm=None, sarlavha_r
         juft = [rasm_joylari((sotuv or bor)[0])[0]] if bor else []
     juft = juft or [rasm_joylari(e)[0] for e in azolar if rasm_joylari(e)]
     rasmlar, src = [], {}
-    for u, joy in juft:
+    for u, belgi in juft:
         if u and u not in rasmlar:
             rasmlar.append(u)
-            src[u] = belgili(u, joy)   # A26: kanal posti — suv belgisi bilan
+            src[u] = belgili(u, belgi)   # A26: kanal posti — suv belgisi bilan
     media = rich_media(rasmlar[:10], False, src)
 
     uz, ru = _guruh_nomi(g, azolar, models, 'uz'), _guruh_nomi(g, azolar, models, 'ru')
@@ -4489,12 +4630,14 @@ def kanal_kor(num, yonalish=None, joy='kanal', almash=None, karta=None):
 
     def yasa(al):
         if joy == 'tc' and len(azolar) > 1:
-            return guruh_post_qur({'nomUz': TASHCO_NOM.get(kalit, '')}, azolar, models, {}, rang_rasm=False, aralash=True, almash=al)
+            g2, az2, m2 = _guruh_ustiga({'nomUz': TASHCO_NOM.get(kalit, '')}, azolar, models, 'tc')
+            return guruh_post_qur(g2, az2, m2, {}, rang_rasm=False, aralash=True, almash=al)
         if g:
             return guruh_post_qur(g, azolar, models, {}, almash=al)
         if len(azolar) > 1:
             return build_toplam_html(azolar, models)
-        return build_rich_html(elon, models, premium=False, yonalish=yon, almash=al)
+        e2, m2 = _karta_ustiga(elon, models, 'tc' if joy == 'tc' else 'kanal')
+        return build_rich_html(e2, m2, premium=False, yonalish=yon, almash=al)
     asl = yasa({})
     return {'html': post_shablon(asl, azolar, joy, almash), 'error': '', 'azo': [_gnum(e) for e in azolar],
             'shablon': [q for q, b, o in POST_SHABLON if b + q + o in asl]}
@@ -4530,7 +4673,8 @@ def kanal_karta_qatori(azolar, models, gid=''):
     if g:
         html, nomi = guruh_post_qur(g, azolar, models, {}), _guruh_nomi(g, azolar, models)
     elif len(azolar) == 1:
-        html = build_rich_html(azolar[0], models, premium=False, yonalish=post_yonalish(azolar[0], models))
+        e2, m2 = _karta_ustiga(azolar[0], models, 'kanal')   # 4909: matn — qo'lda o'zgargani bilan; ustunlar — Store'niki
+        html = build_rich_html(e2, m2, premium=False, yonalish=post_yonalish(azolar[0], models))
         nomi = _karta_nomi(azolar[0], models)
     else:
         html, nomi = build_toplam_html(azolar, models), ' + '.join(dict.fromkeys(_karta_nomi(e, models) for e in azolar))
@@ -4868,6 +5012,403 @@ def ommaviy_ish(chat, yarim):
         send_msg(chat, f"❌ Ommaviy yuborish to'xtadi: <code>{html_escape(type(e).__name__)}</code> — /ommaviy boshla {yarim} (qolganidan)")
     finally:
         _OMMAVIY['ish'] = False
+
+
+# ── 4909: Sardor sayti navbati ──────────────────────────────────────────────────────────────────────
+# Owner Sardorda belgilaydi va tartiblaydi — bot shu tartibda, orada pauza bilan chiqaradi. Navbat TashComp holati
+# yonida (jadvalda) saqlanadi: Render qayta ishga tushsa — qolganidan davom. Har biri yuborishdan OLDIN «ketyapti»
+# deb saqlanadi: natijasi noma'lum qolgani o'zidan qayta YUBORILMAYDI (jadvalda posti bo'lsa — chiqqan, bo'lmasa — xato).
+SARDOR_NAVBAT_MAX = 60
+SARDOR_XATO_MAX = 20
+SARDOR_BOSHQA_S = 120   # deploy paytida ikki nusxa birga ishlaydi — eskisi jim bo'lguncha yangisi kutadi
+OLX_VARAQ_KALIT_SHA256 = '069c4cb86ea39a17be8570e266ae0503f4e018790e5df2f09454b6fe4ff0a687'   # AppScript.gs dagi bilan bir xil (kalitning o'zi emas)
+_SN_ID = os.urandom(4).hex()
+_SN_QULF = threading.Lock()
+_SN = {'ish': False}
+
+
+def sardor_kalit_togri(kalit):
+    x = hashlib.sha256(str(kalit or '').encode('utf-8')).hexdigest()
+    return bool(kalit) and hmac.compare_digest(x, OLX_VARAQ_KALIT_SHA256)
+
+
+def _sn_tozala(v):
+    """[{n: [num], h: 'y' ketyapti | 'x' xato | yo'q — kutadi, x: sabab, t}]"""
+    out = []
+    for x in v if isinstance(v, list) else []:
+        n = [int(i) for i in x.get('n') or [] if str(i).isdigit()] if isinstance(x, dict) and isinstance(x.get('n'), list) else []
+        if not n:
+            continue
+        y = {'n': n}
+        if x.get('h') in ('y', 'x'):
+            y['h'] = x['h']
+        if x.get('x'):
+            y['x'] = str(x['x'])[:60]
+        if isinstance(x.get('t'), (int, float)):
+            y['t'] = int(x['t'])
+        out.append(y)
+    return out[:SARDOR_NAVBAT_MAX + SARDOR_XATO_MAX + 1]
+
+
+def _sn_royxat(v):
+    return [{'num': x['n'], 'holat': {'y': 'ketyapti', 'x': 'xato'}.get(x.get('h'), 'kutadi'), 'xato': x.get('x', ''),
+             'ts': x.get('t', 0)} for x in v]
+
+
+def _sn_xato_qoy(x, sabab):
+    x['h'], x['x'], x['t'] = 'x', re.sub(r'\s+', ' ', str(sabab or 'yuborilmadi')).strip()[:60], int(time.time())
+
+
+def _sn_kes(v):
+    """Eski xatolar ko'paymasin — oxirgi SARDOR_XATO_MAX tasi qoladi."""
+    xato = [x for x in v if x.get('h') == 'x']
+    tashla = {id(x) for x in sorted(xato, key=lambda x: x.get('t', 0))[:max(0, len(xato) - SARDOR_XATO_MAX)]}
+    return [x for x in v if id(x) not in tashla]
+
+
+def _sn_bor():
+    """Kanal navbatida ish bormi (to'xtatilmagan)."""
+    h = _TC_JOY.get('h') or {}
+    return bool(_TC_JOY.get('yuklandi')) and any(x.get('h') == 'y' or (not x.get('h') and not h.get('kt'))
+                                                 for x in h.get('kn') or [])
+
+
+def _sn_elonlar(nums):
+    by_num, models = elon_cache_hammasi()
+    return [by_num.get(str(n)) for n in nums], models
+
+
+def _sn_guruh(elonlar):
+    """Hammasi bitta rang guruhida bo'lsa — guruh id."""
+    gid = {guruh_idsi(e) if e else '' for e in elonlar}
+    gid = gid.pop() if len(gid) == 1 else ''
+    return gid if gid and gid in (_ELON_CACHE.get('guruhlar') or {}) else ''
+
+
+def _sn_post(nums):
+    """Kanaldagi posti (jadval bo'yicha) — id yoki None."""
+    elonlar, _ = _sn_elonlar(nums)
+    gid = _sn_guruh(elonlar)
+    if gid:
+        return guruh_kanal_oqi(guruh_ol(gid)[0]).get('m')
+    idlar = [kanal_msg_id(e) if e else None for e in elonlar]
+    return idlar[0] if idlar and all(idlar) else None
+
+
+def _sn_karta_yubor(nums):
+    """Bitta karta → kanal / guruh. (mid, xato). Kanalda bori qayta yuborilmaydi, o'chirilgani ham."""
+    elonlar, models = _sn_elonlar(nums)
+    if not elonlar or any(not e or elon_status(e) != 'active' for e in elonlar):
+        return None, "endi faol emas"
+    karta = karta_top('kanal', nums, yangila=False)
+    if not karta:
+        return None, 'kartasi topilmadi'
+    if str(karta.get('post') or '').strip() == 'ochirildi':
+        return None, "kanaldan o'chirilgan — qayta yuborilmaydi"
+    gid = _sn_guruh(elonlar)
+    if gid:
+        bor = _sn_post(nums)
+        if bor:
+            return bor, ''
+        if guruh_kanaldan_ochirilganmi(guruh_ol(gid)[0]):
+            return None, "kanaldan o'chirilgan — qayta yuborilmaydi"
+        x = {'gid': gid, 'num': nums[0], 'soni': len(nums)}
+    else:
+        if any(kanaldan_ochirilganmi(e) for e in elonlar):
+            return None, "kanaldan o'chirilgan — qayta yuborilmaydi"
+        idlar = [kanal_msg_id(e) for e in elonlar]
+        if all(idlar):
+            return idlar[0], ''
+        if any(idlar):
+            return None, "bir qismi kanalda bor"
+        x = {'num': nums[0]}
+    if str(karta.get('post') or '').strip():
+        return None, 'kanalda allaqachon bor'
+    test = navbat_test_xato([x])
+    if test:
+        return None, 'asosiy kanal sozlanmagan (test)'
+    if gid or len(nums) == 1:
+        return _navbat_yubor(x)
+    mid, xato = kanal_toplam([str(n) for n in nums])[:2]
+    return mid, xato
+
+
+def _sn_qayta_oqi():
+    """Navbatni boshqa nusxa (deploy paytidagi eski bot) yuritgan bo'lsa — jadvaldagi so'nggisi olinadi."""
+    j = _kk_sheet('tashcoHolat', timeout=20)
+    if not (j and j.get('ok')):
+        return False
+    try:
+        yangi = _tc_tozala(json.loads(j.get('j') or '{}'))
+    except ValueError:
+        return False
+    with _tc_qulf:
+        h = _TC_JOY['h']
+        h['kn'], h['kt'], h['kw'] = yangi['kn'], yangi['kt'], yangi['kw']
+    return True
+
+
+def _sn_begona(h):
+    kw = h.get('kw') or []
+    return bool(kw) and kw[0] != _SN_ID
+
+
+def _sn_aylan():
+    if not _sn_bor() or _TC_JOY.get('iflos'):
+        return
+    if _sn_begona(_TC_JOY['h']):
+        if time.time() - _TC_JOY['h']['kw'][1] < SARDOR_BOSHQA_S or not _sn_qayta_oqi():
+            return
+        kw = _TC_JOY['h']['kw']
+        if _sn_begona(_TC_JOY['h']) and time.time() - kw[1] < SARDOR_BOSHQA_S:
+            return
+    # Yangi ma'lumotsiz yuborilmaydi: posti borligi va qo'lda o'zgargani shundan bilinadi
+    if not elon_cache_load() or not kartalar_yukla('kanal'):
+        logger.error("sardor navbat: yangi ma'lumot o'qilmadi — keyinroq")
+        return
+    chiqqan = []
+    with _tc_qulf:
+        h = _TC_JOY['h']
+        for x in [x for x in h['kn'] if x.get('h') == 'y']:   # uzilganda ketayotgani
+            m = _sn_post(x['n'])
+            if m:
+                h['kn'].remove(x)
+                chiqqan.append({'num': x['n'], 'post': str(m)})
+            else:
+                _sn_xato_qoy(x, 'yuborilayotganda uzildi — kanalda bormi, tekshiring')
+    if chiqqan:
+        karta_belgila('kanal', chiqqan)
+    ketma, birinchi = 0, True
+    while True:
+        if not birinchi:
+            _uxla(OMMAVIY_ORALIQ_S)
+        birinchi = False
+        with _tc_qulf:
+            h = _TC_JOY['h']
+            x = None if h.get('kt') else next((x for x in h['kn'] if not x.get('h')), None)
+            if x:
+                x['h'], x['t'], h['kw'] = 'y', int(time.time()), [_SN_ID, int(time.time())]
+        if not x:
+            break
+        if not tashco_saqla():   # belgisi saqlanmadi — yuborilmaydi (uzilsa ikki marta ketardi)
+            with _tc_qulf:
+                x.pop('h', None)
+            return
+        try:
+            mid, xato = _429_bilan(_sn_karta_yubor, x['n'])
+        except Exception as e:
+            logger.error(f'sardor navbat: {type(e).__name__}')
+            mid, xato = None, f'{type(e).__name__} — kanalda bormi, tekshiring'
+        with _tc_qulf:
+            h = _TC_JOY['h']
+            if mid:
+                h['kn'] = [y for y in h['kn'] if y is not x]
+                ketma = 0
+            else:
+                _sn_xato_qoy(x, xato)
+                h['kn'] = _sn_kes(h['kn'])
+                ketma += 1
+                if ketma >= OMMAVIY_XATO_KETMA_KET:
+                    h['kt'] = 1
+        if mid:
+            logger.info(f"sardor navbat: №{', №'.join(map(str, x['n']))} chiqdi")
+            karta_belgila('kanal', [{'num': x['n'], 'post': str(mid)}])
+            try:
+                kollaj_nusxa_fonda(mid)
+            except Exception as e:
+                logger.error(f'sardor navbat kollaj: {type(e).__name__}')
+    tashco_saqla()
+
+
+def sardor_navbat_ishla():
+    """Navbatni yuritadi — bir vaqtda bitta."""
+    with _SN_QULF:
+        if _SN['ish']:
+            return
+        _SN['ish'] = True
+    try:
+        _sn_aylan()
+    except Exception as e:
+        logger.error(f'sardor navbat: {type(e).__name__}')
+    finally:
+        _SN['ish'] = False
+
+
+# TashComp — Jasur orqali: kuniga nechta, soatlar va pauza umumiy sozlamadan
+def _sn_tc_xato(h, ish, sabab):
+    """_tc_qulf ichida. Sardor navbatidagi ish chiqmadi — sababi saytda ko'rinadi."""
+    if (ish or {}).get('sabab') != 'sardor':
+        return
+    x = {'n': ish.get('n') or [int(ish['num'])]}
+    _sn_xato_qoy(x, sabab)
+    h['tn'] = _sn_kes([y for y in h['tn'] if y['n'][0] != x['n'][0]] + [x])
+
+
+def _sn_tc_kalit(num):
+    elon, models = elon_cache_get(str(num))
+    if not elon or elon_status(elon) != 'active':
+        return ''
+    return tashco_bolim(elon) or tashco_avto(elon, models) or ''
+
+
+def _sn_tc_tick(h):
+    """_tc_qulf ichida. Vaqti kelsa — navbatdagi BIRINCHISI Jasurga. True — holat o'zgardi."""
+    kutadi = [x for x in h.get('tn') or [] if not x.get('h')]
+    if not kutadi or h.get('ish') or h.get('pauza'):
+        return False
+    hozir, reja = time.time(), h.get('reja') or {}
+    if _tc_bugun(h).get('s', 0) + len(_tc_reja_bugun(h, hozir)) >= h['kun'] or \
+            not h['bosh'] * 3600 <= _tc_soniya() < h['oxir'] * 3600 or \
+            hozir - max([x[0] for x in h['oxirgi']] or [0]) < TASHCO_ORALIQ or \
+            any(abs(float(r['t']) - hozir) < TASHCO_ORALIQ for r in reja.values()):
+        return False
+    x = kutadi[0]
+    kalit = _sn_tc_kalit(x['n'][0])
+    if not kalit:
+        _sn_xato_qoy(x, "endi faol emas yoki bo'limi yo'q")
+        return True
+    h['tn'] = [y for y in h['tn'] if y is not x]
+    _tc_ish_qoy(h, str(x['n'][0]), kalit, 'sardor')
+    h['ish']['n'] = x['n']
+    return True
+
+
+def _sn_tc_tekshir(h, nums):
+    """'' — TashComp navbatiga qo'ysa bo'ladi."""
+    n = str(nums[0])
+    if not _sn_tc_kalit(n):
+        return "faol emas yoki bo'limi yo'q"
+    if str((h.get('ish') or {}).get('num') or '') == n:
+        return 'hozir ketyapti'
+    if any(str(i) in (h.get('reja') or {}) for i in nums):
+        return 'rejada turibdi'
+    qayta = any(x.get('h') == 'x' and x['n'][0] == nums[0] for x in h['tn'])   # xatosini Owner ko'rib, qayta bosdi
+    if not qayta:
+        if str((karta_top('tc', nums) or {}).get('post') or '').strip():
+            return 'allaqachon chiqqan'
+        if time.time() - float(h['log'].get(n) or 0) < TASHCO_HAFTA - 86400:
+            return 'bu hafta chiqqan'
+    return ''
+
+
+def _sn_kanal_tekshir(h, nums):
+    """'' — kanal navbatiga qo'ysa bo'ladi (yuborishdan oldin yangi ma'lumot bilan yana tekshiriladi)."""
+    if any(x.get('h') == 'y' and set(x['n']) & set(nums) for x in h['kn']):
+        return 'hozir ketyapti'
+    elonlar, _ = _sn_elonlar(nums)
+    if any(not e or elon_status(e) != 'active' for e in elonlar):
+        return 'faol emas'
+    return 'allaqachon chiqqan' if _sn_post(nums) else ''
+
+
+def sardor_yubor(joy, kartalar):
+    """Belgilangan kartalar — berilgan tartibda navbat oxiriga. {ok, qoshildi, natija: [{num, xato}]}."""
+    if not tashco_yukla():
+        return {'ok': False, 'xato': 'holat yuklanmadi'}
+    kalit, tekshir = ('tn', _sn_tc_tekshir) if joy == 'tc' else ('kn', _sn_kanal_tekshir)
+    if joy == 'tc' and not kartalar_yukla('tc', 60):
+        return {'ok': False, 'xato': 'kartalar yuklanmadi'}
+    natija, yangi = [], []
+    with _tc_qulf:
+        h = _TC_JOY['h']
+        eski, eski_kt = [dict(x) for x in h[kalit]], h['kt']
+        for nums in kartalar:
+            if any(not x.get('h') and set(x['n']) & set(nums) for x in h[kalit] + yangi):
+                xato = 'navbatda turibdi'
+            elif sum(1 for x in h[kalit] if not x.get('h')) + len(yangi) >= SARDOR_NAVBAT_MAX:
+                xato = 'navbat to‘la'
+            else:
+                xato = tekshir(h, nums)
+            natija.append({'num': nums, 'xato': xato})
+            if not xato:
+                yangi.append({'n': nums})
+        if yangi:
+            band = {n for x in yangi for n in x['n']}
+            h[kalit] = [x for x in h[kalit] if not (x.get('h') == 'x' and set(x['n']) & band)] + yangi
+            if joy != 'tc':
+                h['kt'] = 0
+    if yangi and not tashco_saqla():
+        with _tc_qulf:   # saqlanmagan navbat yuborilmaydi — Owner qayta bosadi
+            idlar = {id(x) for x in yangi}
+            h = _TC_JOY['h']
+            xatolar = [x for x in eski if x.get('h') == 'x' and x not in h[kalit]]
+            h[kalit] = [x for x in h[kalit] if id(x) not in idlar] + xatolar
+            if joy != 'tc':
+                h['kt'] = eski_kt
+        return {'ok': False, 'xato': 'saqlanmadi — qayta bosing'}
+    if yangi:
+        _fonda(tashco_tick if joy == 'tc' else sardor_navbat_ishla)
+    return {'ok': True, 'qoshildi': len(yangi), 'natija': natija}
+
+
+def sardor_ol(joy, nums):
+    """Navbatdan olish (kutayotgani yoki xatosi)."""
+    if not tashco_yukla():
+        return {'ok': False, 'xato': 'holat yuklanmadi'}
+    kalit = 'tn' if joy == 'tc' else 'kn'
+    with _tc_qulf:
+        h = _TC_JOY['h']
+        h[kalit] = [x for x in h[kalit] if x.get('h') == 'y' or x['n'] != nums]
+    return {'ok': tashco_saqla()}
+
+
+def sardor_holat():
+    if not tashco_yukla():
+        return {'ok': False, 'xato': 'holat yuklanmadi'}
+    h = _TC_JOY['h']
+    return {'ok': True, 'kanal': {'navbat': _sn_royxat(h['kn']), 'toxta': bool(h['kt'])}, 'tc': tashco_boss_holat()}
+
+
+def sardor_yangila(joy, nums):
+    """Sardorda tahrirdan keyin: yangi karta o'qiladi, kanal kartasida post matni qayta yasaladi."""
+    if not kartalar_yukla(joy):
+        return {'ok': False, 'xato': 'kartalar yuklanmadi'}
+    karta = karta_top(joy, nums, yangila=False)
+    if joy != 'kanal' or not karta:
+        return {'ok': bool(karta)}
+    elonlar, models = _sn_elonlar(nums)
+    elonlar = [e for e in elonlar if e]
+    if not elonlar:
+        return {'ok': False, 'xato': "e'lon topilmadi"}
+    izoh = kanal_karta_qatori(elonlar, models, _sn_guruh(elonlar))['izoh']
+    if 'izoh' in str(karta.get('qolda') or '') or len(izoh) > KARTA_MATN_MAX:
+        return {'ok': True}
+    return {'ok': karta_belgila('kanal', [{'num': nums, 'izoh': izoh}])}
+
+
+def _sn_nums(v):
+    v = v if isinstance(v, list) else [v]
+    return list(dict.fromkeys(int(n) for n in v if str(n).isdigit()))[:40]
+
+
+def sardor_amal(d):
+    amal, joy = str(d.get('amal') or ''), 'tc' if d.get('joy') == 'tc' else 'kanal'
+    nums = _sn_nums(d.get('num') or [])
+    if amal == 'holat':
+        return sardor_holat()
+    if amal == 'yubor':
+        kartalar = [n for n in map(_sn_nums, (d.get('kartalar') or [])[:SARDOR_NAVBAT_MAX]) if n]
+        return sardor_yubor(joy, kartalar) if kartalar else {'ok': False, 'xato': 'karta yo‘q'}
+    if amal == 'ol' and nums:
+        return sardor_ol(joy, nums)
+    if amal in ('toxta', 'davom'):   # kanal navbati; TashComp pauzasi — boshqar
+        if not tashco_yukla():
+            return {'ok': False, 'xato': 'holat yuklanmadi'}
+        with _tc_qulf:
+            _TC_JOY['h']['kt'] = 1 if amal == 'toxta' else 0
+        ok = tashco_saqla()
+        if amal == 'davom':
+            _fonda(sardor_navbat_ishla)
+        return {'ok': ok}
+    if amal == 'boshqar' and re.fullmatch(r'pauza|davom|(kun|bosh|oxir|reja)[+-]', str(d.get('buyruq') or '')):
+        return tashco_boshqar(d['buyruq'])
+    if amal == 'belgi' and nums:
+        return tashco_belgi(nums[0], str(d.get('bolim') or ''))
+    if amal == 'korinish' and nums:
+        return dict(kanal_kor(str(nums[0]), joy=joy, karta=nums), ok=True)
+    if amal == 'yangila' and nums:
+        return sardor_yangila(joy, nums)
+    return {'ok': False, 'xato': 'amal'}
 
 
 def _tomchi_boshi():
@@ -9409,7 +9950,8 @@ def _tc_sukut():
     return {'yoq': False, 'korildi': False, 'pauza': False, 'kun': 5, 'bosh': 9, 'oxir': 21,
             'b': {k: {'on': 1, 'n': 0} for k in TASHCO_NOM},
             'log': {}, 'oxirgi': [], 'klon': {}, 'kunlik': {}, 'sinov': {}, 'ish': {}, 'w': {},
-            'rk': TASHCO_REJA_KUN, 'reja': {}, 'tg': {}}
+            'rk': TASHCO_REJA_KUN, 'reja': {}, 'tg': {},
+            'kn': [], 'tn': [], 'kt': 0, 'kw': []}   # 4909: Sardor sayti navbati (kanal / TashComp)
 
 
 def _tc_tozala(h):
@@ -9442,6 +9984,11 @@ def _tc_tozala(h):
     if isinstance(h.get('reja'), dict):   # 5476: {num: {t, k, h: 'b'|'ok', bt, mid}}
         s['reja'] = {str(n): r for n, r in h['reja'].items()
                      if str(n).isdigit() and isinstance(r, dict) and isinstance(r.get('t'), (int, float)) and r.get('k') in TASHCO_NOM}
+    s['kn'], s['tn'] = _sn_tozala(h.get('kn')), _sn_tozala(h.get('tn'))   # 4909
+    s['kt'] = 1 if h.get('kt') else 0
+    kw = h.get('kw')
+    if isinstance(kw, list) and len(kw) == 2 and isinstance(kw[1], (int, float)):
+        s['kw'] = [str(kw[0])[:12], int(kw[1])]
     return s
 
 
@@ -9488,6 +10035,7 @@ def tashco_saqla():
 async def tashco_tiklash():
     try:
         if await blok(tashco_yukla):
+            _fonda(sardor_navbat_ishla)   # 4909: uzilgan navbat davom etadi
             await blok(tashco_eski_panel_ochir)   # 4242: eski panel xabarlari
     except Exception as e:
         logger.error(f'tashco_tiklash: {type(e).__name__}')
@@ -9587,6 +10135,7 @@ def _tc_rich(chat, thread, elon, models, kalit):
     """Kanal posti yasovchisi (kanal_rich) bilan — kanalga yuborgandek (rasm, rich matn, tugmalar). (mid, xato).
     chat oddiy (Joy emas) va mavzu aniq: _TgReq mavzusiz (General'ga) qayta yubormaydi."""
     yon = post_yonalish(elon, models, TASHCO_YON.get(kalit, 'pc'))
+    elon, models = _karta_ustiga(elon, models, 'tc')   # 4909
     html, media, _ = kanal_rich(elon, models, yonalish=yon, joy='tc')
 
     def yub(h, md):
@@ -9805,10 +10354,13 @@ def _tc_ish_eskir(h):
             return False
         h['log'][str(ish['num'])] = int(hozir)   # yuborilgan bo'lishi mumkin — bir hafta qayta yuborilmaydi
         _TC_JOY['izoh'] = f"⚠️ №{ish['num']}: Jasur natija qaytarmadi — TashkentComp'da bormi, tekshiring"
+        _sn_tc_xato(h, ish, "natija kelmadi — TashComp'da bormi, tekshiring")   # 4909
     elif hozir - float(ish.get('ts') or 0) < TASHCO_ISH_KUT:
         return False
     else:
         _TC_JOY['izoh'] = f"⚠️ №{ish['num']}: Jasur 1 soatda olmadi — kompyuter yoqiqmi?"
+        if ish.get('sabab') == 'sardor':
+            h['tn'].insert(0, {'n': ish.get('n') or [int(ish['num'])]})   # 4909: yuborilmagan — navbat boshiga qaytadi
     h['ish'] = {}
     return True
 
@@ -9833,7 +10385,10 @@ def _tc_reja_rejala(h, band, hozir, navbat):
     rk = int(h.get('rk') or 0)
     if rk <= 0:
         return []
-    nav = {k: list(v) for k, v in navbat.items()}
+    # 4909: Sardorda Owner o'zi tartiblagan navbat oldin — kunlik joy avval unga, rejaga o'zi tanlab qo'ymaydi
+    ozi = {str(n) for x in h.get('tn') or [] if not x.get('h') for n in x['n']}
+    kutgan = sum(1 for x in h.get('tn') or [] if not x.get('h'))
+    nav = {k: [x for x in v if str(x[2]) not in ozi] for k, v in navbat.items()}
     reja = h.get('reja') or {}
     tlar = {int(t) for t in band} | {int(r['t']) for r in reja.values()}
     hamma = sorted(tlar | {int(x[0]) for x in h['oxirgi']})
@@ -9848,6 +10403,8 @@ def _tc_reja_rejala(h, band, hozir, navbat):
             if kun0 <= r['t'] < kun0 + 86400:
                 bs[r['k']] = bs.get(r['k'], 0) + 1
         chek = kun0 + h['oxir'] * 3600
+        joy = min(kutgan, max(0, h['kun'] - soni))   # 4909
+        soni, kutgan = soni + joy, kutgan - joy
         for sl in _tc_slotlar(h):
             if soni >= h['kun']:
                 break
@@ -9989,6 +10546,8 @@ def _tc_reja_tick(h, by_num):
                 kb = _tc_bugun(h)
                 kb['s'] = kb.get('s', 0) + 1
                 kb['b'][r['k']] = kb['b'].get(r['k'], 0) + 1
+            _fonda(karta_belgila, 'tc', [{'num': [int(n) for n in _tc_tg_azolar(h, num)] or [int(num)], 'chiqqan': True,
+                                          'post': str(r.get('mid') or '')}])
             reja.pop(num, None)
             ozg = True
     if not h.get('rk'):
@@ -10049,6 +10608,7 @@ def tashco_tick():
                 if tanlov:
                     _tc_ish_qoy(h, tanlov[0], tanlov[1], 'avto')
                     ozg = True
+        ozg = _sn_tc_tick(h) or ozg   # 4909: Sardor navbati
     if ozg:
         tashco_saqla()
     if tanlov:
@@ -10060,6 +10620,8 @@ async def tashco_loop():
     while True:
         try:
             await blok(tashco_tick)
+            if _sn_bor():
+                _fonda(sardor_navbat_ishla)   # 4909
         except Exception as e:
             logger.error(f'tashco_loop: {type(e).__name__}: {_maxfiy(e)}')
         await asyncio.sleep(60)
@@ -10350,6 +10912,7 @@ def tashco_ish_ber():
     elon, models = elon_cache_get(num)
     if not elon or elon_status(elon) != 'active':
         with _tc_qulf:
+            _sn_tc_xato(h, ish, "endi faol emas")   # 4909
             h['ish'] = {}
             _TC_JOY['izoh'] = f"⚠️ №{num} endi faol emas (sotilgan?) — o'tkazib yuborildi."
         tashco_saqla()
@@ -10360,6 +10923,7 @@ def tashco_ish_ber():
         javob = tashco_ish_shakl(num, elon, kalit, post) if post else None
         if not javob:
             with _tc_qulf:
+                _sn_tc_xato(h, ish, xato)   # 4909
                 h['ish'] = {}
                 _TC_JOY['izoh'] = f"⚠️ №{num}: {xato}"
             tashco_saqla()
@@ -10381,6 +10945,8 @@ def tashco_natija(num, mid, usul, xato=''):
         kalit, h['ish'] = ish['k'], {}
         sinov = False
         if mid:
+            _fonda(karta_belgila, 'tc', [{'num': ish.get('n') or [int(n) for n in _tc_tg_azolar(h, str(num))] or [int(num)],
+                                          'chiqqan': True, 'post': str(int(mid))}])   # 4909: «Chiqqan» ga havola
             _tc_qayd(h, num, kalit, mid, 'f' if usul == 'f' else 'b')
             _tc_tg_log(h, num, time.time())   # 4869
             if not h['korildi'] and not h['sinov'].get('mid'):
@@ -10389,6 +10955,7 @@ def tashco_natija(num, mid, usul, xato=''):
             _TC_JOY['izoh'] = f'✅ №{num} → {TASHCO_NOM[kalit]}'
         else:
             h['log'][str(num)] = int(time.time() - TASHCO_HAFTA + 86400)   # bugun qayta urinilmaydi
+            _sn_tc_xato(h, ish, str(xato))   # 4909
             _TC_JOY['izoh'] = f'❌ №{num} yuborilmadi (Jasur): {str(xato)[:150]}'
     tashco_saqla()
     if mid:
@@ -10480,6 +11047,7 @@ def tashco_boss_holat():
                 'ish': {'num': ish['num'], 'b': ish.get('k', ''), 'holat': ish.get('holat', ''), 'ts': ish.get('ts', 0)}
                 if ish.get('num') else None,
                 'bugun': int(kb.get('s', 0)), 'kun': h['kun'], 'oraliq': TASHCO_ORALIQ,
+            'bosh': h['bosh'], 'oxir': h['oxir'], 'kun_max': TASHCO_KUN_MAX, 'tn': _sn_royxat(h['tn']),   # 4909
                 'reja_kun': int(h.get('rk') or 0),   # 5476
                 'reja': sorted([{'num': int(n), 'b': r['k'], 't': int(r['t'])} for n, r in (h.get('reja') or {}).items()],
                                key=lambda x: x['t']),
@@ -10495,7 +11063,7 @@ def tashco_boss_holat():
 
 def tashco_boshqar(buyruq):
     """Boss paneli buyrug'i: bir | kor | pauza | davom → {ok, izoh}."""
-    if buyruq not in ('bir', 'kor', 'pauza', 'davom'):
+    if buyruq not in ('bir', 'kor', 'pauza', 'davom') and not re.fullmatch(r'(kun|bosh|oxir|reja)[+-]', str(buyruq)):   # 4909
         return {'ok': False, 'izoh': "Bunday buyruq yo'q"}
     if not tashco_yukla():
         return {'ok': False, 'izoh': "Holat jadvaldan o'qilmadi — keyinroq"}
@@ -17762,6 +18330,21 @@ async def kanal_karta_endpoint(request):
         return web.json_response({'error': 'Server xatosi'}, status=500)
 
 
+async def sardor_endpoint(request):
+    """4909: Sardor sayti (server tomoni) — navbat, TashComp sozlamasi, ko'rinish. Kalitsiz — 403."""
+    try:
+        data = await request.json()
+    except Exception:
+        data = None
+    if not isinstance(data, dict) or not sardor_kalit_togri(data.get('kalit')):
+        return web.json_response({'ok': False, 'xato': 'ruxsat'}, status=403)
+    try:
+        return web.json_response(await blok(sardor_amal, data))
+    except Exception as e:
+        logger.error(f'sardor_endpoint: {type(e).__name__}')
+        return web.json_response({'ok': False, 'xato': 'server'}, status=500)
+
+
 async def kanal_guruh_endpoint(request):
     """BUGUN251: saytdagi rang guruhi bloki — «📣 Kanalga» / «🔄 Qayta yuborish» / «🎨 Ranglarni alohida yuborish» va
     guruh o'zgargandan keyingi tahrir. Faqat admin (initData).
@@ -17971,6 +18554,7 @@ async def main():
     app.router.add_post('/konkurs_qayta', konkurs_qayta_endpoint)   # 3668: Mijozlar → konkurs «Qayta yozish»
     app.router.add_post('/kanal_toplam', kanal_toplam_endpoint)   # B29: saytda belgilanganlar → bitta to'plam posti
     app.router.add_post('/kanal_karta', kanal_karta_endpoint)     # 4894: `Kanal` varag'ida karta (yuborilmaydi)
+    app.router.add_post('/sardor', sardor_endpoint)     # 4909: Sardor sayti navbati
     app.router.add_post('/kanal_guruh', kanal_guruh_endpoint)     # BUGUN251: rang guruhi posti
     app.router.add_get('/health', health)
     app.router.add_route('OPTIONS', '/{path_info:.*}', lambda r: web.Response())
