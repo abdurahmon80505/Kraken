@@ -2270,16 +2270,6 @@ def post_shablon(html, azolar, joy='kanal', almash=None):
     return html
 
 
-YANGI_YIL_QATORI = '🎄 Yangi yilgacha chegirma / Скидка до Нового года'
-
-
-def _arzonladi(narx, eski):
-    try:
-        return 0 < float(narx) < float(eski)
-    except (TypeError, ValueError):
-        return False
-
-
 def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=False, belgi=False, yonalish=None, joy='kanal',
                     almash=None):
     """E'lon uchun Rich HTML (slideshow). premium=False — <tg-emoji>siz.
@@ -2358,8 +2348,6 @@ def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=Fals
         + f'<p>{html_escape(cond_emoji)} Holati: <b>{html_escape(cond_uz)}</b><br/>'
           f'{html_escape(cond_emoji)} Состояние: <b>{html_escape(cond_ru)}</b></p>'
         + narx_blok
-        + (f'<p>{YANGI_YIL_QATORI}</p>' if joy == 'kanal' and tur == 'phone' and not tugadi and _arzonladi(price, old)
-           and _yangi_yil_oldi() else '')   # 6503: yil oxirida o'zi yo'qoladi
         + aloqa   # ALOQA (2026-10-07): raqam (bosilsa qo'ng'iroq), admin, kanal(lar) — 3189: post_oxiri
         + tugmalar   # 3189 (A60): «🛒 Sotib olish» (shu e'lon) + «🛍 Boshqa e'lonlar»; v3 dagi «Saytni ochish» va Admin / Kanal tugmalari o'rnida
     ), [elon], joy, almash)
@@ -5456,6 +5444,9 @@ def sardor_amal(d):
         return dict(kanal_kor(str(nums[0]), joy=joy, karta=nums), ok=True)
     if amal == 'yangila' and nums:
         return sardor_yangila(joy, nums)
+    if amal == 'tahrir' and len(nums) == 1:   # kanaldagi postni hozirgi ko'rinishga moslaydi
+        ok, xato = kanal_tahrir(nums[0])
+        return {'ok': ok, 'xato': xato}
     return {'ok': False, 'xato': 'amal'}
 
 
