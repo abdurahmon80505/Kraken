@@ -9958,8 +9958,9 @@ TASHCO_THREAD = {k: t for k, _, _, t in TASHCO_BOLIMLAR}
 TASHCO_HAFTA = 7 * 86400        # bir e'lon — haftada ko'pi bilan bir marta
 TASHCO_ORALIQ = 30 * 60         # ikki jonli yuborish orasi kamida (guruh qoidasini buzmaslik)
 # 5707: kanal posti forward qilinsa (albom / kollaj) TashComp'da rasm(lar) bo'lib, richtext va tugmalarsiz ketardi (4815 dan).
-# Sukut — har doim kanal_rich (richtext + inline tugmalar): bot — o'zi, Jasur — NUSXA guruhdagi shu postni forward qiladi.
-TASHCO_KANAL_FORWARD = os.environ.get('TASHCO_KANAL_FORWARD', '').strip() == '1'
+# Endi kanal postining o'zi rich (richtext + tugmalar) — Owner 2026-12-23 #4048: TashComp'ga KANAL POSTI forward qilinadi;
+# kanalda yo'q bo'lsa — NUSXA guruhdagi post. O'chirish — TASHCO_KANAL_FORWARD=0.
+TASHCO_KANAL_FORWARD = os.environ.get('TASHCO_KANAL_FORWARD', '').strip() != '0'
 TASHCO_YON = {'foto': 'camera', 'telefon': 'mobile', 'aksessuar': 'mobile'}   # bo'lim → kanal yo'nalishi (boshqasi — pc)
 # 3428 (Owner 2026-11-11 23:10): bot TashkentComp'ga qo'shilmaydi — e'lonni Jasur (foydalanuvchi akkaunti) yuboradi.
 #   Bot — «miya»: navbatdan bitta ISH qo'yadi (h['ish']); Jasur kompyuterdagi skript (BOSHQARUV/claude_userbot/tashco.mjs)
@@ -10198,7 +10199,7 @@ def _tc_rich(chat, thread, elon, models, kalit):
 
 def _tc_post_yubor(chat, thread, elon, models, kalit):
     """4815: kanal posti bor — forward; yo'q — _tc_rich (kanal posti yasovchisi). (mid, 'f'|'b', xato).
-    5707: sukut — har doim _tc_rich (richtext + inline tugmalar); kanal postini forward — faqat TASHCO_KANAL_FORWARD=1."""
+    Sukut — kanal posti (Owner 2026-12-23 #4048); TASHCO_KANAL_FORWARD=0 — har doim _tc_rich."""
     post = _tc_post_tanla(elon, kalit) if TASHCO_KANAL_FORWARD else None
     if not post:
         mid, xato = _tc_rich(chat, thread, elon, models, kalit)
@@ -10921,7 +10922,7 @@ def tashco_ish_shakl(num, elon, kalit, post=None):
 
 def _tc_jasurga_post(elon, models, kalit, h):
     """4815: kanal posti yo'q e'lon — bot kanal posti yasovchisi bilan NUSXA guruhning bo'lim mavzusiga chiqaradi, Jasur
-    shuni TashComp'ga forward qiladi (tugmalar saqlanadi). (chat, mid) yoki (None, xato)."""
+    shuni TashComp'ga forward qiladi (tugmalar saqlanadi). ((chat, mid), '') yoki (None, xato)."""
     chat = tashco_klon_id()
     thread = int(((h.get('klon') or {}).get('m') or {}).get(kalit) or 0)
     if not chat or not thread or chat == TASHCO_NISHON:
@@ -10931,7 +10932,7 @@ def _tc_jasurga_post(elon, models, kalit, h):
         mid, xato = _429_bilan(_tc_guruh_post, chat, thread, azo, kalit)
     else:
         mid, xato = _tc_rich(chat, thread, elon, models, kalit)
-    return (chat, mid) if mid else (None, xato)
+    return ((chat, mid), '') if mid else (None, xato)
 
 
 def tashco_ish_ber():
