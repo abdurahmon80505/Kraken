@@ -5436,7 +5436,7 @@ def sardor_amal(d):
         if amal == 'davom':
             _fonda(sardor_navbat_ishla)
         return {'ok': ok}
-    if amal == 'boshqar' and re.fullmatch(r'pauza|davom|(kun|bosh|oxir|reja)[+-]', str(d.get('buyruq') or '')):
+    if amal == 'boshqar' and re.fullmatch(r'pauza|davom|kun=\d{1,2}|(kun|bosh|oxir|reja)[+-]', str(d.get('buyruq') or '')):
         return tashco_boshqar(d['buyruq'])
     if amal == 'belgi' and nums:
         return tashco_belgi(nums[0], str(d.get('bolim') or ''))
@@ -9956,7 +9956,7 @@ TASHCO_BOLIMLAR = [   # (kalit, qisqa nom, mavzu nomi, TashkentComp mavzu id'si)
 TASHCO_NOM = {k: n for k, n, _, _ in TASHCO_BOLIMLAR}
 TASHCO_THREAD = {k: t for k, _, _, t in TASHCO_BOLIMLAR}
 TASHCO_HAFTA = 7 * 86400        # bir e'lon — haftada ko'pi bilan bir marta
-TASHCO_ORALIQ = 30 * 60         # ikki jonli yuborish orasi kamida (guruh qoidasini buzmaslik)
+TASHCO_ORALIQ = 15 * 60         # ikki jonli yuborish orasi kamida (Owner 2026-12-23 #4072: har 15 daqiqada)
 # 5707: kanal posti forward qilinsa (albom / kollaj) TashComp'da rasm(lar) bo'lib, richtext va tugmalarsiz ketardi (4815 dan).
 # Endi kanal postining o'zi rich (richtext + tugmalar) — Owner 2026-12-23 #4048: TashComp'ga KANAL POSTI forward qilinadi;
 # kanalda yo'q bo'lsa — NUSXA guruhdagi post. O'chirish — TASHCO_KANAL_FORWARD=0.
@@ -9966,7 +9966,7 @@ TASHCO_YON = {'foto': 'camera', 'telefon': 'mobile', 'aksessuar': 'mobile'}   # 
 #   Bot — «miya»: navbatdan bitta ISH qo'yadi (h['ish']); Jasur kompyuterdagi skript (BOSHQARUV/claude_userbot/tashco.mjs)
 #   /tashco/jasur dan oladi, yuboradi, natijani qaytaradi. Kuniga ko'pi bilan 5 ta (spam xavfi).
 #   3465: Jasur so'rab turmaydi — bitta ochiq ulanishda ('kut') kutadi, ish qo'yilishi bilan bot uni uyg'otadi.
-TASHCO_KUN_MAX = 5
+TASHCO_KUN_MAX = 60               # Owner #4072 (avval 5)
 TASHCO_ISH_KUT = 60 * 60          # Jasur 1 soatda olmasa — ish bekor (kompyuter o'chiq)
 TASHCO_ISH_BERILDI = 2 * 3600     # oldi-yu natija qaytarmadi — yuborilgan deb hisoblanadi (qayta yubormaslik — spam emas)
 # 5476 (Owner 2026-12-12): Jasur «🏷 TashComp'ga» belgili e'lonlarni Telegram REJALASHTIRILGAN xabar (schedule_date) qilib oldindan
@@ -10801,6 +10801,11 @@ def _tc_amal(amal):
                 return False, ''
             h['korildi'] = True
             return True, ''
+        m = re.fullmatch(r'kun=(\d{1,2})', amal)   # #4072: kunlik son birdaniga
+        if m:
+            h['kun'] = min(TASHCO_KUN_MAX, max(1, int(m.group(1))))
+            _TC_JOY['reja_kerak'] = True
+            return True, ''
         m = re.fullmatch(r'(kun|bosh|oxir|reja):?([+-])', amal)
         if m:
             k, d = m.group(1), 1 if m.group(2) == '+' else -1
@@ -10891,10 +10896,10 @@ def tashco_bir():
             return
         yaqin = [t for t, _n, _k in rb if abs(t - time.time()) < TASHCO_ORALIQ]
         if yaqin:
-            _TC_JOY['izoh'] = f"⚠️ {_tc_vaqt(yaqin[0])[-5:]} da rejadagi e'lon chiqadi — 30 daqiqa oraliq (guruh qoidasi)."
+            _TC_JOY['izoh'] = f"⚠️ {_tc_vaqt(yaqin[0])[-5:]} da rejadagi e'lon chiqadi — 15 daqiqa oraliq."
             return
         if time.time() - oxirgi < TASHCO_ORALIQ:
-            _TC_JOY['izoh'] = (f"⚠️ Oxirgisidan 30 daqiqa o'tmagan — {_tc_vaqt(oxirgi + TASHCO_ORALIQ)[-5:]} dan keyin "
+            _TC_JOY['izoh'] = (f"⚠️ Oxirgisidan 15 daqiqa o'tmagan — {_tc_vaqt(oxirgi + TASHCO_ORALIQ)[-5:]} dan keyin "
                                "(guruh qoidasi).")
             return
         tanlov = tashco_tanla(h)
@@ -11103,7 +11108,7 @@ def tashco_boss_holat():
 
 def tashco_boshqar(buyruq):
     """Boss paneli buyrug'i: bir | kor | pauza | davom → {ok, izoh}."""
-    if buyruq not in ('bir', 'kor', 'pauza', 'davom') and not re.fullmatch(r'(kun|bosh|oxir|reja)[+-]', str(buyruq)):   # 4909
+    if buyruq not in ('bir', 'kor', 'pauza', 'davom') and not re.fullmatch(r'kun=\d{1,2}|(kun|bosh|oxir|reja)[+-]', str(buyruq)):   # 4909
         return {'ok': False, 'izoh': "Bunday buyruq yo'q"}
     if not tashco_yukla():
         return {'ok': False, 'izoh': "Holat jadvaldan o'qilmadi — keyinroq"}
