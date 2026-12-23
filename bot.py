@@ -1350,6 +1350,8 @@ def get_products(urinish=SHEET_OQISH_URINISH):
         if isinstance(data.get('guruhlar'), list):       # BUGUN251: ranglar guruhi (kanal posti) — {id: guruh}
             _ELON_CACHE['guruhlar'] = {str(g.get('id', '')).strip(): g for g in data['guruhlar']
                                        if isinstance(g, dict) and str(g.get('id', '')).strip()}
+        if isinstance(data.get('shablon'), dict):        # 4893: post shablon qatorlari almashtirishi (Proverka → «Hammasi»)
+            _ELON_CACHE['shablon'] = data['shablon']
         return data.get('listings', []), data.get('models', [])
     except Exception as e:
         logger.error(f'get_products: {type(e).__name__}')
@@ -2229,7 +2231,47 @@ def post_oxiri(sahifa, yonalish):
     return aloqa, tugmalar
 
 
-def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=False, belgi=False, yonalish=None):
+# 4893: postdagi shablon qatorlari (hamma postda bir xil) — Proverka'da o'zgartiriladi: shu e'lonniki — `kanal_shablon` /
+#   `tc_shablon` ustuni, hammasiniki — SHABLON xossasi (ikkalasi {eski: yangi}). O'zgarish yo'q bo'lsa post avvalgidek.
+POST_SHABLON = (
+    ('📋 Texnik xarakteristika / Характеристики', '<summary>', '</summary>'),
+    ('Holati:', ' ', ' <b>'),
+    ('Состояние:', ' ', ' <b>'),
+    ('Narxi / Цена:', ' ', ' '),
+    ('🛒 Sotib olish', '>', '</tg-button>'),
+    ('🌐 Saytimiz', '>', '</tg-button>'),
+)
+
+
+def _shablon_juft(v):
+    """{eski: yangi} — JSON matn yoki dict; noto'g'risi — bo'sh."""
+    if isinstance(v, str):
+        try:
+            v = json.loads(v) if v.strip() else {}
+        except ValueError:
+            v = {}
+    return {str(k): x.strip() for k, x in v.items() if isinstance(x, str) and x.strip()} if isinstance(v, dict) else {}
+
+
+def post_shablon_ol(azolar, joy='kanal'):
+    """Shu post(lar) uchun kuchdagi almashtirish: umumiysi, ustidan e'lonning o'ziniki."""
+    out = _shablon_juft((_ELON_CACHE.get('shablon') or {}).get(joy))
+    for e in azolar:
+        out.update(_shablon_juft(e.get(joy + '_shablon')))
+    return out
+
+
+def post_shablon(html, azolar, joy='kanal', almash=None):
+    """Post HTML'idagi shablon qatorlarini almashtiradi (almash=None — jadvaldagisi)."""
+    almash = post_shablon_ol(azolar, joy) if almash is None else _shablon_juft(almash)
+    for eski, bosh, oxir in POST_SHABLON:
+        if eski in almash:
+            html = html.replace(bosh + eski + oxir, bosh + html_escape(almash[eski]) + oxir)
+    return html
+
+
+def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=False, belgi=False, yonalish=None, joy='kanal',
+                    almash=None):
     """E'lon uchun Rich HTML (slideshow). premium=False — <tg-emoji>siz.
     v6 (2026-09-14): collage bekor (foydalanuvchi: «collage atmen»), faqat slideshow.
     v9 (BUGUN31, B28): kollaj=True — admin tugma bilan kollajga o'tkazgan post (sukut — slideshow).
@@ -2298,7 +2340,7 @@ def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=Fals
     #     foydalanuvchi: \u00abrasm tagida biroz bo'shliq bor \u2014 yo'qotish kerak shuni\u00bb
     # 3191.1 (Owner, namuna 2026-10-26): bo'sh paragraf (BOSH) yo'q — bloklar orasida faqat Telegram'ning o'z paragraf
     #     oralig'i («yarim qatorcha»); BOSH u bilan qo'shilib 2 baravar katta bo'shliq berardi
-    return (
+    return post_shablon((
         media
         + f'<p><b>{tur_emoji} {title}</b><br/>#{tur_teg} #{num}' + (f'<br/>🔗 {mos_txt}' if mos_txt else '') + '</p>'
         + spec
@@ -2308,7 +2350,7 @@ def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=Fals
         + narx_blok
         + aloqa   # ALOQA (2026-10-07): raqam (bosilsa qo'ng'iroq), admin, kanal(lar) — 3189: post_oxiri
         + tugmalar   # 3189 (A60): «🛒 Sotib olish» (shu e'lon) + «🛍 Boshqa e'lonlar»; v3 dagi «Saytni ochish» va Admin / Kanal tugmalari o'rnida
-    )
+    ), [elon], joy, almash)
 
 
 def send_rich(chat_id, html, disable_notification=False, media=None, javob=None, tugma=None):
@@ -2907,7 +2949,7 @@ def istak_javob_yubor(admin_chat, message, manzil):
     return 'xato'
 
 
-def kanal_rich(elon, models, kollaj=False, yonalish=None):
+def kanal_rich(elon, models, kollaj=False, yonalish=None, joy='kanal'):
     """Kanal posti (html, media, manbalar). BUGUN148: hamma rasmning file_id'si ma'lum — `tg://photo?id=rN` + media
     (Telegram rasmni qayta yuklamaydi); aks holda belgili manzillar (media=None)."""
     _fid_jadvaldan(elon)
@@ -2918,9 +2960,9 @@ def kanal_rich(elon, models, kollaj=False, yonalish=None):
     if rasmlar and len(set(rasmlar)) == len(rasmlar) and all(m in _URL_FID for m in manbalar):
         src = {u: f'tg://photo?id=r{i}' for i, u in enumerate(rasmlar)}
         media = [{'id': f'r{i}', 'media': {'type': 'photo', 'media': _URL_FID[m]}} for i, m in enumerate(manbalar)]
-        return (build_rich_html(elon, models, premium=False, rasm_src=src, kollaj=kollaj, yonalish=yonalish),
+        return (build_rich_html(elon, models, premium=False, rasm_src=src, kollaj=kollaj, yonalish=yonalish, joy=joy),
                 media, manbalar)
-    return build_rich_html(elon, models, premium=False, kollaj=kollaj, belgi=True, yonalish=yonalish), None, manbalar
+    return build_rich_html(elon, models, premium=False, kollaj=kollaj, belgi=True, yonalish=yonalish, joy=joy), None, manbalar
 
 
 def rich_fidlar(natija):
@@ -4068,7 +4110,8 @@ def _guruh_rasmlar(g):
     return [str(u).strip() for u in v if str(u or '').strip()] if isinstance(v, list) else []
 
 
-def guruh_post_qur(g, azolar, models, havolalar=None, rang_rasm=None, sarlavha_rang=None, aralash=None):
+def guruh_post_qur(g, azolar, models, havolalar=None, rang_rasm=None, sarlavha_rang=None, aralash=None, joy='kanal',
+                   almash=None):
     """Guruh posti HTML (rich). havolalar — {num: rang posti havolasi}; yo'q rang — saytga (startapp=elon_<num>).
     rang_rasm — 3435 ko'rinishi (har rang blokida o'z rasmi); None — GURUH_RANG_RASM. Juft guruhda doim o'chiq.
     aralash=True — 4869: TashComp guruhi (turli e'lonlar) — har qatorda o'z nomi, narxi va havolasi."""
@@ -4181,7 +4224,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, rang_rasm=None, sarlavha_r
         jadval = _rich_table(m0.get('specUz'), m0.get('specRu'))
         bosh = (f'<p><b>{tur_emoji} {sarlavha}</b><br/>#{tur} #{birinchi}</p>'
                 + (f'<details><summary>📋 Texnik xarakteristika / Характеристики</summary>{jadval}</details>' if jadval else ''))
-    return (
+    return post_shablon((
         media
         + bosh
         + (ranglar + holat + narx if rang_rasm else holat + narx + ranglar)   # 3435: ranglar → holati → narxi
@@ -4189,7 +4232,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, rang_rasm=None, sarlavha_r
         + ('' if rang_rasm else '<p> </p>')   # 3435: ranglar va aloqa orasida bo'sh joy yo'q
         + aloqa
         + tugmalar   # 3189: e'lon postidagi kabi — «Saytda ko'rish» o'rniga «🛒 Sotib olish» + «🛍 Boshqa e'lonlar»
-    )
+    ), azolar, joy, almash)
 
 
 def _guruh_havolalar(g, azolar, models, kd):
@@ -4404,14 +4447,57 @@ def kanal_sinov_post(num, yonalish=None):
     return kanal_rich_yubor(num, elon, models, kanal_tanla('sinov'), yonalish=post_yonalish(elon, models, tanlangan=yonalish))
 
 
-def kanal_kor_html(num, yonalish=None):
-    """4809: Proverka «Kanal» varag'i — kanal posti HTML'i (premium emojisiz, suv belgisisiz), yuborilmaydi. (html, xato)."""
+def _kor_azolar(nums, models):
+    """Ko'rinish uchun a'zolar — tirik e'lonlar, berilgan tartibda. (azolar, models)."""
+    azolar = []
+    for n in dict.fromkeys(str(x) for x in nums):
+        e, md = elon_cache_get(n)
+        if e and elon_status(e) not in ('deleted', 'waited'):
+            azolar.append(e)
+            models = md or models
+    return azolar, models
+
+
+def kanal_kor(num, yonalish=None, joy='kanal', almash=None, karta=None):
+    """4809 / 4893: Proverka «Kanal» va «TashComp» varag'i — post HTML'i (premium emojisiz, suv belgisisiz), yuborilmaydi.
+    Guruhda bo'lsa — hamma a'zoning umumiy bitta posti. karta — Store kartasidagi a'zolar (hali chiqmagan guruh).
+    {html, error, azo: [num], shablon: [postdagi shablon qatorlari]}."""
     elon, models = elon_cache_get(num)
-    if not elon:
-        return None, "e'lon topilmadi"
-    if 'olx' in elon_yonalishlar(elon, models):
-        return None, "OLX e'loni kanalga chiqmaydi"
-    return build_rich_html(elon, models, premium=False, yonalish=post_yonalish(elon, models, tanlangan=yonalish)), ''
+    xato = "e'lon topilmadi" if not elon else "OLX e'loni kanalga chiqmaydi" if 'olx' in elon_yonalishlar(elon, models) else ''
+    if xato:
+        return {'html': '', 'error': xato}
+    g, azolar = None, []
+    if joy == 'tc':
+        tashco_yukla()
+        kalit = tashco_bolim(elon) or tashco_avto(elon, models)
+        yon = post_yonalish(elon, models, TASHCO_YON.get(kalit, 'pc'))
+        azolar, models = _kor_azolar(_tc_tg_azolar(_TC_JOY['h'] or _tc_sukut(), num), models)
+    else:
+        yon = post_yonalish(elon, models, tanlangan=yonalish)
+        gid = guruh_idsi(elon)
+        if gid and gid in (_ELON_CACHE.get('guruhlar') or {}):
+            g, azolar, models = guruh_ol(gid)
+        elif kanal_msg_id(elon):
+            post = str(elon.get('channel_message_id', '') or '').strip()
+            azolar = [e for e in elon_cache_hammasi()[0].values()
+                      if str(e.get('channel_message_id', '') or '').strip() == post and elon_status(e) not in ('deleted', 'waited')]
+            azolar.sort(key=lambda e: _tur_kalit(e, models))
+    if len(azolar) < 2 and not g and karta:
+        azolar, models = _kor_azolar(karta, models)
+    if not any(_gnum(e) == _gnum(elon) for e in azolar):
+        g, azolar = None, [elon]
+
+    def yasa(al):
+        if joy == 'tc' and len(azolar) > 1:
+            return guruh_post_qur({'nomUz': TASHCO_NOM.get(kalit, '')}, azolar, models, {}, rang_rasm=False, aralash=True, almash=al)
+        if g:
+            return guruh_post_qur(g, azolar, models, {}, almash=al)
+        if len(azolar) > 1:
+            return build_toplam_html(azolar, models)
+        return build_rich_html(elon, models, premium=False, yonalish=yon, almash=al)
+    asl = yasa({})
+    return {'html': post_shablon(asl, azolar, joy, almash), 'error': '', 'azo': [_gnum(e) for e in azolar],
+            'shablon': [q for q, b, o in POST_SHABLON if b + q + o in asl]}
 
 
 # ── 4894: `Kanal` varag'i kartasi — post qanday ketsa, shunday yig'iladi; hech qayerga yuborilmaydi ──
@@ -9501,7 +9587,7 @@ def _tc_rich(chat, thread, elon, models, kalit):
     """Kanal posti yasovchisi (kanal_rich) bilan — kanalga yuborgandek (rasm, rich matn, tugmalar). (mid, xato).
     chat oddiy (Joy emas) va mavzu aniq: _TgReq mavzusiz (General'ga) qayta yubormaydi."""
     yon = post_yonalish(elon, models, TASHCO_YON.get(kalit, 'pc'))
-    html, media, _ = kanal_rich(elon, models, yonalish=yon)
+    html, media, _ = kanal_rich(elon, models, yonalish=yon, joy='tc')
 
     def yub(h, md):
         rich = {'html': h}
@@ -9516,7 +9602,7 @@ def _tc_rich(chat, thread, elon, models, kalit):
             return {'ok': False, 'description': f'tarmoq: {type(ex).__name__}'}
     j = yub(html, media)
     if not j.get('ok') and media:
-        j = yub(build_rich_html(elon, models, premium=False, belgi=True, yonalish=yon), None)
+        j = yub(build_rich_html(elon, models, premium=False, belgi=True, yonalish=yon, joy='tc'), None)
     if j.get('ok'):
         return (j.get('result') or {}).get('message_id'), ''
     return None, str(j.get('description') or 'xato')[:200]
@@ -9637,7 +9723,8 @@ def _tc_guruh_post(chat, thread, nums, kalit):
     if not azolar:
         return None, "e'lonlar faol emas"
     try:
-        html = guruh_post_qur({'nomUz': TASHCO_NOM.get(kalit, '')}, azolar, models, {}, rang_rasm=False, aralash=True)
+        html = guruh_post_qur({'nomUz': TASHCO_NOM.get(kalit, '')}, azolar, models, {}, rang_rasm=False, aralash=True,
+                              joy='tc')
     except Exception as ex:
         return None, f'post yasalmadi: {type(ex).__name__}'
     j = {'chat_id': chat, 'rich_message': {'html': html}}
@@ -17553,8 +17640,10 @@ async def kanal_post_endpoint(request):
         amal = str(data.get('amal', 'post'))
         yon = str(data.get('yonalish', '') or '')[:20]   # ALOQA: sayt yuborgan bo'lim (bo'lmasa — e'lonning yo'nalishi)
         if data.get('kor') is True:   # 4809: Proverka «Kanal» varag'i — post HTML'i, hech qayerga yuborilmaydi
-            html, xato = await blok(kanal_kor_html, num, yon)
-            return web.json_response({'ok': bool(html), 'html': html or '', 'error': xato})
+            karta = [str(n) for n in (data.get('azo') or [])[:50] if re.fullmatch(r'\d{1,6}', str(n))]
+            x = await blok(kanal_kor, num, yon, 'tc' if data.get('joy') == 'tc' else 'kanal',
+                           data.get('shablon') if isinstance(data.get('shablon'), dict) else None, karta)
+            return web.json_response({'ok': bool(x['html']), **x})
         if data.get('test') is True:   # 3346: «🧪 Test kanal» — test kanalga, id yozilmaydi, asl post o'chmaydi («yana» ham)
             mid, xato = await blok(kanal_sinov_post, num, yon)
             if not mid:

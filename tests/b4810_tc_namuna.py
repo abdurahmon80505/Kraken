@@ -14,7 +14,7 @@ bot.tashco_yukla = lambda: True
 bot.elon_cache_get = lambda n: ({'num': n}, []) if n in ('223', '224') else (None, None)
 bot.tashco_bolim = lambda e: 'telefon'
 bot._tc_post_tanla = lambda e, k: ('@nuqta_tech_mobile', 1079) if e['num'] == '223' else None
-bot.kanal_rich = lambda e, m, yonalish=None: ('<b>KANAL ' + e['num'] + '</b>', [{'type': 'photo', 'media': 'r'}], None)
+bot.kanal_rich = lambda e, m, yonalish=None, joy='kanal': ('<b>KANAL ' + e['num'] + '</b>', [{'type': 'photo', 'media': 'r'}], None)
 boy = []
 
 
