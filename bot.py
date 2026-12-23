@@ -104,6 +104,9 @@ SUV_BELGI_OLCHAM = 0.138
 SUV_BELGI_CHET = 0.04
 SUV_BELGI_SHAFFOF = 50
 SUV_BELGI_TR = 'w-1600,q-85'   # kanal / OLX rasmi o'lchami (inline rasm yuklash bilan bir xil)
+# Kanal posti (Owner #4089, 2026-12-24: «kanaldagi rasmlar sifati tushgan») — asl o'lcham, 2560 gacha, kattalashtirilmaydi.
+# Android ilovasi rich postda baribir 1280 lik nusxani ochadi (ArticleViewer getPhotoSize) — foyda kompyuter / iPhone'da.
+KANAL_RASM_TR = 'w-2560,h-2560,c-at_max,q-95'
 # BUGUN148 §2: 2+ rasmli e'londa 1-rasmda «o'ngga suring» belgisi (ImageKit matn layer'i, logo kabi usul — resize'dan keyin
 # `:` bilan). Foydalanuvchi: «postda odamlar 1-rasmni ko'rib, qolganini ko'rmasligi mumkin». 3184.8 gacha — o'ng yuqorida «›››».
 # 3184.8 (Owner 2026-10-25: «tepaga emas, pastga; qop-qora «›››» xunuk — logo rangida, 5–10% kattaroq, boshqacharoq»):
@@ -123,9 +126,10 @@ KEYINGI_BELGI = os.environ.get('KEYINGI_BELGI', '1') != '0'
 # sinaldi). Ko'p donali tovar tugasa — muhr YO'Q (yana keladi, «QOLMADI»). SOTILDI_MUHR=0 (env) — o'chadi.
 SOTILDI_MUHR = os.environ.get('SOTILDI_MUHR', '1') != '0'
 SOTILDI_MUHR_LAYER = 'l-text,i-SOTILDI,fs-200,tg-b,co-FFFFFF,bg-DC2626E6,pa-40_100,r-30,rt-345,lfo-center,l-end'
-KEYINGI_BELGI_LAYER = ('l-image,i-ik_canvas,bg-134E4A,w-112,h-112,r-max,o-50,lxc-bw_mul_0.89,lyc-bh_mul_0.88,l-end'
-                       ':l-image,i-ik_canvas,bg-FFFFFF,w-43,h-12,r-max,rt-45,lxc-bw_mul_0.89,lyc-bh_mul_0.88_sub_11,l-end'
-                       ':l-image,i-ik_canvas,bg-FFFFFF,w-43,h-12,r-max,rt-315,lxc-bw_mul_0.89,lyc-bh_mul_0.88_add_11,l-end')
+# O'lchamlar rasm eniga nisbatan (112 / 43 / 12 / 11 px — w-1600 da) — asl o'lchamli rasmda ham bir xil ko'rinadi.
+KEYINGI_BELGI_LAYER = ('l-image,i-ik_canvas,bg-134E4A,w-bw_mul_0.07,h-bw_mul_0.07,r-max,o-50,lxc-bw_mul_0.89,lyc-bh_mul_0.88,l-end'
+                       ':l-image,i-ik_canvas,bg-FFFFFF,w-bw_mul_0.0269,h-bw_mul_0.0075,r-max,rt-45,lxc-bw_mul_0.89,lyc-bh_mul_0.8748,l-end'
+                       ':l-image,i-ik_canvas,bg-FFFFFF,w-bw_mul_0.0269,h-bw_mul_0.0075,r-max,rt-315,lxc-bw_mul_0.89,lyc-bh_mul_0.8852,l-end')
 
 _konkurs_cache = {'data': None, 'time': 0}
 user_states = {}
@@ -2198,10 +2202,12 @@ def belgi_src(elon):
     """{toza rasm manzili: belgili manzil} — kanal postining rich rasmlari uchun (rich_media rasm_src).
     BUGUN148: 2+ rasm bo'lsa 1-rasmga «suring» belgisi ham (keyingi_belgi)."""
     joylar = rasm_joylari(elon)
-    src = {t: belgili(t, j) for t, j in joylar}
+    muhr = muhr_kerak(elon)
+    tr = SUV_BELGI_TR if muhr else KANAL_RASM_TR   # muhr yozuvi (fs-200) w-1600 uchun o'lchangan
+    src = {t: belgili(t, j, tr) for t, j in joylar}
     if len(joylar) >= 2:
         src[joylar[0][0]] = keyingi_belgi(src[joylar[0][0]])
-    if muhr_kerak(elon):   # 3421: sotilgan (donalik) — hamma rasmda «SOTILDI» muhri; manzil o'zgaradi → eski file_id ishlatilmaydi
+    if muhr:   # 3421: sotilgan (donalik) — hamma rasmda «SOTILDI» muhri; manzil o'zgaradi → eski file_id ishlatilmaydi
         src = {t: sotildi_muhr(u) for t, u in src.items()}
     return src
 
