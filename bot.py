@@ -151,12 +151,14 @@ _elon_navbat = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_
 
 # ── ELON YUBORISH ─────────────────────────────────────────
 ADMIN_ID = int(os.environ.get('ADMIN_ID', '1058186533'))
+# Owner 2026-12-23 (#4078): do'konning admin akkaunti (@nuqta_tech_admin) xaridi ham — sinov. Faqat «yozilmasin» uchun: admin huquqi BERMAYDI
+ADMIN_SINOV_IDS = frozenset({str(ADMIN_ID), '5635893914'})
 
 
 def _admin_mi(uid):
     """3490: Owner (ADMIN_ID — yagona sozlama) buyurtmasi HECH QAYERGA yozilmaydi: «Buyurtmalarim», Sheets, bron, Store / Ombor,
     mijoz xabari — yo'q; faqat adminga «🧪 SINOV» xabari. Har yozish nuqtasi shu tekshiruvdan o'tadi."""
-    return str(uid or '').strip() == str(ADMIN_ID)
+    return str(uid or '').strip() in ADMIN_SINOV_IDS
 
 # ── B33 (BUGUN42): admin xabarlari — alohida yopiq guruhda, mavzular (Topics) bo'yicha ──
 # Render env ADMIN_GURUH = "-1001234567890 post=12 olx=13 stat=14 mijoz=15 kollaj=16" — guruhda /guruh buyrug'i
@@ -16378,10 +16380,12 @@ def _admin_buyurtma_tozala():
     «Buyurtmalarim»da baribir ko'rardi, 2026-11-13 04:05 sinovi oddiy buyurtma bo'lib tushdi). Profil raqamlari (tels) qoladi.
     Admin nomidagi bronlar ochiladi (tovar yana sotuvda), Sheets navbatidagi admin buyurtmalari tashlanadi. Qaytaradi — o'chgan soni.
     _MIJOZ_LOCK ostida yoki ishga tushishda chaqiriladi."""
-    m = _MIJOZ.get(str(ADMIN_ID))
-    n = len((m or {}).get('buyurtma') or [])
-    if n:
-        m['buyurtma'] = []
+    n = 0
+    for a in ADMIN_SINOV_IDS:
+        m = _MIJOZ.get(a)
+        if (m or {}).get('buyurtma'):
+            n += len(m['buyurtma'])
+            m['buyurtma'] = []
     with _MIJOZ_SYNC_QULF:
         for k in [k for k in _MIJOZ_SYNC if k[0] != 't' and _admin_mi(k[1])]:
             _MIJOZ_SYNC.discard(k)
