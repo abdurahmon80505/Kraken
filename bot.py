@@ -2270,6 +2270,16 @@ def post_shablon(html, azolar, joy='kanal', almash=None):
     return html
 
 
+YANGI_YIL_QATORI = '🎄 Yangi yilgacha chegirma / Скидка до Нового года'
+
+
+def _arzonladi(narx, eski):
+    try:
+        return 0 < float(narx) < float(eski)
+    except (TypeError, ValueError):
+        return False
+
+
 def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=False, belgi=False, yonalish=None, joy='kanal',
                     almash=None):
     """E'lon uchun Rich HTML (slideshow). premium=False — <tg-emoji>siz.
@@ -2348,6 +2358,8 @@ def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=Fals
         + f'<p>{html_escape(cond_emoji)} Holati: <b>{html_escape(cond_uz)}</b><br/>'
           f'{html_escape(cond_emoji)} Состояние: <b>{html_escape(cond_ru)}</b></p>'
         + narx_blok
+        + (f'<p>{YANGI_YIL_QATORI}</p>' if joy == 'kanal' and tur == 'phone' and not tugadi and _arzonladi(price, old)
+           and _yangi_yil_oldi() else '')   # 6503: yil oxirida o'zi yo'qoladi
         + aloqa   # ALOQA (2026-10-07): raqam (bosilsa qo'ng'iroq), admin, kanal(lar) — 3189: post_oxiri
         + tugmalar   # 3189 (A60): «🛒 Sotib olish» (shu e'lon) + «🛍 Boshqa e'lonlar»; v3 dagi «Saytni ochish» va Admin / Kanal tugmalari o'rnida
     ), [elon], joy, almash)
@@ -5046,6 +5058,8 @@ def _sn_tozala(v):
             y['x'] = str(x['x'])[:60]
         if isinstance(x.get('t'), (int, float)):
             y['t'] = int(x['t'])
+        if str(x.get('q')).isdigit():
+            y['q'] = int(x['q'])
         out.append(y)
     return out[:SARDOR_NAVBAT_MAX + SARDOR_XATO_MAX + 1]
 
@@ -5093,6 +5107,34 @@ def _sn_post(nums):
         return guruh_kanal_oqi(guruh_ol(gid)[0]).get('m')
     idlar = [kanal_msg_id(e) if e else None for e in elonlar]
     return idlar[0] if idlar and all(idlar) else None
+
+
+# 6503 (Owner #4047, 2026-12-23): yangi yil chegirmasi — kanalda posti bor telefonlar ham yangi narx bilan qayta chiqadi.
+# Bir martalik: faqat shu raqamlar, faqat 2026-12-31 gacha. Eski posti o'chirilmaydi. `q` — navbatga qo'yilgandagi eski id.
+SARDOR_QAYTA = frozenset((153, 167, 210, 212, 223, 240, 249, 250, 299, 301, 304, 305, 306, 307, 310, 311, 312, 314, 315,
+                          331, 333, 334, 337, 338, 339))
+
+
+def _yangi_yil_oldi():
+    from datetime import datetime, timezone, timedelta
+    return datetime.now(timezone(timedelta(hours=5))).strftime('%Y-%m-%d') <= '2026-12-31'
+
+
+def _sn_qayta_mumkin(nums):
+    return len(nums) == 1 and nums[0] in SARDOR_QAYTA and _yangi_yil_oldi()
+
+
+def _sn_qayta_yubor(num, eski):
+    """Posti bor telefon — yangi post. (mid, xato). Jadvaldagi id o'zgargan bo'lsa — chiqib bo'lgan, takrorlanmaydi."""
+    elon, _ = elon_cache_get(str(num))
+    if not elon or elon_status(elon) != 'active':
+        return None, 'endi faol emas'
+    bor = kanal_msg_id(elon)
+    if bor and int(bor) != int(eski):
+        return bor, ''
+    if navbat_test_xato([{'num': num}]):
+        return None, 'asosiy kanal sozlanmagan (test)'
+    return kanal_post(num, None, False)
 
 
 def _sn_karta_yubor(nums):
@@ -5171,7 +5213,7 @@ def _sn_aylan():
         h = _TC_JOY['h']
         for x in [x for x in h['kn'] if x.get('h') == 'y']:   # uzilganda ketayotgani
             m = _sn_post(x['n'])
-            if m:
+            if m and int(m) != int(x.get('q') or 0):
                 h['kn'].remove(x)
                 chiqqan.append({'num': x['n'], 'post': str(m)})
             else:
@@ -5195,7 +5237,8 @@ def _sn_aylan():
                 x.pop('h', None)
             return
         try:
-            mid, xato = _429_bilan(_sn_karta_yubor, x['n'])
+            mid, xato = (_429_bilan(_sn_qayta_yubor, x['n'][0], x['q']) if 'q' in x
+                         else _429_bilan(_sn_karta_yubor, x['n']))
         except Exception as e:
             logger.error(f'sardor navbat: {type(e).__name__}')
             mid, xato = None, f'{type(e).__name__} — kanalda bormi, tekshiring'
@@ -5301,7 +5344,7 @@ def _sn_kanal_tekshir(h, nums):
     return 'allaqachon chiqqan' if _sn_post(nums) else ''
 
 
-def sardor_yubor(joy, kartalar):
+def sardor_yubor(joy, kartalar, qayta=False):
     """Belgilangan kartalar — berilgan tartibda navbat oxiriga. {ok, qoshildi, natija: [{num, xato}]}."""
     if not tashco_yukla():
         return {'ok': False, 'xato': 'holat yuklanmadi'}
@@ -5319,9 +5362,14 @@ def sardor_yubor(joy, kartalar):
                 xato = 'navbat to‘la'
             else:
                 xato = tekshir(h, nums)
+            y = {'n': nums}
+            if qayta and joy != 'tc' and xato in ('', 'allaqachon chiqqan') and _sn_qayta_mumkin(nums):   # 6503
+                elon, _ = elon_cache_get(str(nums[0]))
+                eski_id = kanal_msg_id(elon) if elon else None
+                y['q'], xato = int(eski_id or 0), ''   # 0 — posti ham, kartasi ham yo'q edi
             natija.append({'num': nums, 'xato': xato})
             if not xato:
-                yangi.append({'n': nums})
+                yangi.append(y)
         if yangi:
             band = {n for x in yangi for n in x['n']}
             h[kalit] = [x for x in h[kalit] if not (x.get('h') == 'x' and set(x['n']) & band)] + yangi
@@ -5388,7 +5436,7 @@ def sardor_amal(d):
         return sardor_holat()
     if amal == 'yubor':
         kartalar = [n for n in map(_sn_nums, (d.get('kartalar') or [])[:SARDOR_NAVBAT_MAX]) if n]
-        return sardor_yubor(joy, kartalar) if kartalar else {'ok': False, 'xato': 'karta yo‘q'}
+        return sardor_yubor(joy, kartalar, d.get('qayta') is True) if kartalar else {'ok': False, 'xato': 'karta yo‘q'}
     if amal == 'ol' and nums:
         return sardor_ol(joy, nums)
     if amal in ('toxta', 'davom'):   # kanal navbati; TashComp pauzasi — boshqar
