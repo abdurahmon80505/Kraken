@@ -18176,23 +18176,57 @@ async def tg_login_holat_endpoint(request):
         return web.json_response({'ok': False})
 
 
+# 4890: Apps Script sekin bo'lsa (get_konkurs 20 s × 2) sayt 36 s javobsiz qolardi. Endi: qatnashchi zaxirada ma'lum —
+# darhol javob, ro'yxat fonda yangilanadi; noma'lum — ko'pi bilan KIRISH_HOLAT_KUT_S kutiladi, keyin {kirgan: false,
+# kut: true} (o'qish fonda tugaydi, sayt bir marta qayta so'raydi). Bir odamga bir vaqtda bitta o'qish.
+KIRISH_HOLAT_KUT_S = float(os.environ.get('KIRISH_HOLAT_KUT_S', '5') or 5)
+_kirish_ishlar = {}   # uid -> task
+
+
+def _kirish_zaxiradan(uid):
+    """True — oxirgi olingan konkursning oxirgi olingan ro'yxatida bor (eskirgan bo'lsa ham); aks holda None."""
+    kid = str((_konkurs_cache['data'] or _konkurs_zaxira['data'] or {}).get('id') or '')
+    with _kk_ids_lock:
+        return True if kid and _kk_ids['kid'] == kid and uid in _kk_ids['ids'] else None
+
+
+def _kirish_oqi(uid):
+    kid = str((get_konkurs() or {}).get('id') or '')
+    return bool(kid and _kk_qatnashchimi(kid, uid))
+
+
+async def _kirish_fonda(uid):
+    try:
+        return await blok(_kirish_oqi, uid)
+    except Exception as e:
+        logger.error(f'kirish_holat: {type(e).__name__}')
+        return False
+    finally:
+        _kirish_ishlar.pop(uid, None)
+
+
 async def kirish_holat_endpoint(request):
     """BUGUN224: sayt (bot ichida ochilganda) — shu Telegram akkaunt aktiv konkursda raqam yuborib qatnashganmi.
-    Ha bo'lsa sayt profilni «kirgan» qiladi (qayta «Kirish» so'ralmaydi). Javobda raqam YO'Q — faqat {kirgan: bool}.
+    Ha bo'lsa sayt profilni «kirgan» qiladi (qayta «Kirish» so'ralmaydi). Javobda raqam YO'Q — faqat {kirgan: bool}
+    (4890: javob hali tayyor bo'lmasa + kut: true).
     Himoya: initData imzosi (imzosiz — 401); qatnashchilar ro'yxati — 5 daqiqalik keshdan (_kk_qatnashchimi)."""
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
         if not uid:
             return web.json_response({'error': 'Imzo notogri'}, status=401)
-        k = await blok(get_konkurs)
-        kid = str((k or {}).get('id') or '')
-        if not kid:
-            return web.json_response({'kirgan': False})
-        r = await blok(_kk_qatnashchimi, kid, str(uid))
-        return web.json_response({'kirgan': bool(r)})
+        uid = str(uid)
+        ish = _kirish_ishlar.get(uid)
+        if not ish:
+            ish = _kirish_ishlar[uid] = asyncio.create_task(_kirish_fonda(uid))
+        if _kirish_zaxiradan(uid):
+            return web.json_response({'kirgan': True})
+        tayyor, _ = await asyncio.wait({ish}, timeout=KIRISH_HOLAT_KUT_S)
+        if not tayyor:
+            return web.json_response({'kirgan': False, 'kut': True})
+        return web.json_response({'kirgan': bool(ish.result())})
     except Exception as e:
-        logger.error(f'kirish_holat_endpoint: {e}')
+        logger.error(f'kirish_holat_endpoint: {type(e).__name__}')
         return web.json_response({'kirgan': False})
 
 
