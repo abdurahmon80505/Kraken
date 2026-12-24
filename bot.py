@@ -2600,7 +2600,8 @@ def izoh_html(elon):
     # 3421 (Owner 2026-11-12): uz va ru orasida BITTA bo'sh qator. `<br/><br/>` (matnda «\n\n») Telegram rich'da paragraf
     #     bo'linishi + bo'sh qator bo'lib ikki qatordek ko'rinardi; \u00a0 li qator — paragraf bo'linmaydi, bitta qator joy
     matn = html_escape(uz) + (f'<br/>\u00a0<br/>{html_escape(ru)}' if ru and ru != uz else '')
-    return f'<blockquote expandable>📝 Izoh / Примечание<br/>{matn}</blockquote>'
+    # 4899 (Owner #4028): izoh ham xarakteristika kabi yopiq — faqat sarlavhasi ko'rinadi, bosilsa ochiladi
+    return f'<details><summary>📝 Izoh / Примечание</summary><p>{matn}</p></details>'
 
 def elon_yonalishlar(elon, models_by_id):
     """E'lon yo'nalishlari (mobile / pc / camera) — e'lonning o'z `yonalish`i → model `yonalish` → seriya `yonalish` → mobile
