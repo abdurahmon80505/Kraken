@@ -2204,7 +2204,8 @@ def belgi_src(elon):
     joylar = rasm_joylari(elon)
     muhr = muhr_kerak(elon)
     tr = SUV_BELGI_TR if muhr else KANAL_RASM_TR   # muhr yozuvi (fs-200) w-1600 uchun o'lchangan
-    src = {t: belgili(t, j, tr) for t, j in joylar}
+    # Owner #4107 (2026-12-24): logo va «suring» faqat 1-rasmda; qolganlari toza asl rasm — mijoz yaqinlashtirib ko'rsin
+    src = {t: belgili(t, j if i == 0 else 'yoq', tr) for i, (t, j) in enumerate(joylar)}
     if len(joylar) >= 2:
         src[joylar[0][0]] = keyingi_belgi(src[joylar[0][0]])
     if muhr:   # 3421: sotilgan (donalik) — hamma rasmda «SOTILDI» muhri; manzil o'zgaradi → eski file_id ishlatilmaydi
@@ -3634,7 +3635,7 @@ def build_toplam_html(items, models_by_id, kollaj=False):
         r = rasm_joylari(e)
         if r and r[0][0] not in rasmlar:
             rasmlar.append(r[0][0])
-            src[r[0][0]] = belgili(*r[0])   # A26: to'plam posti ham kanal posti — suv belgisi bilan
+            src[r[0][0]] = belgili(r[0][0], r[0][1] if len(rasmlar) == 1 else 'yoq', KANAL_RASM_TR)   # #4107: logo faqat 1-rasmda
     media = rich_media(rasmlar, kollaj, src)
     BOSH = '<p> </p>'
     guruh = {}
@@ -4280,7 +4281,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, rang_rasm=None, sarlavha_r
     for u, belgi in juft:
         if u and u not in rasmlar:
             rasmlar.append(u)
-            src[u] = belgili(u, belgi)   # A26: kanal posti — suv belgisi bilan
+            src[u] = belgili(u, belgi if len(rasmlar) == 1 else 'yoq', KANAL_RASM_TR)   # #4107: logo faqat 1-rasmda
     media = rich_media(rasmlar[:10], False, src)
 
     uz, ru = _guruh_nomi(g, azolar, models, 'uz'), _guruh_nomi(g, azolar, models, 'ru')
