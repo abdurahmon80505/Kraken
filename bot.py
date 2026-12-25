@@ -14174,7 +14174,152 @@ def _sotuv_sheet_yoz(uid, b):
         return False
 
 
-def _holat_matn_b(text, entities, joriy, ts, b):
+# ── 4896: to'lov sahifasi qadamlari («👣 …») ──
+# NEGA: Owner (#3960) — mijoz pulni bankning Visa'siga emas, Humo kartaga tashlagan: qaysi karta nusxalangani, qaysi ilova bosilgani
+# ko'rinmasdi. b['qadam'] = [[kod, ts], …]; karta raqami / ism / telefon yozilmaydi. Faqat BOSILGANI ko'rsatiladi («bosilmadi» yo'q).
+_QADAM_KARTA = {'humo': 'Humo', 'uzcard': 'Uzcard', 'visa': 'Visa', 'mastercard': 'Mastercard'}
+_QADAM_BANK = {'click': 'Click', 'uzum': 'Uzum Bank', 'payme': 'Payme', 'kapital': 'Kapitalbank', 'ipak': "Ipak Yo'li", 'nbu': 'Milliy'}
+_QADAMLAR = frozenset(['ochildi', 'ketdi', 'qaytdi', 'chek_tanlandi', 'chek_ok', 'chek_xato']
+                      + ['n_' + k for k in _QADAM_KARTA] + ['b_' + k for k in _QADAM_BANK]
+                      + ['b_' + k + '_usd' for k in _QADAM_BANK] + ['y_' + k for k in _QADAM_BANK])
+_QADAM_MAX = 24          # bitta buyurtmada saqlanadigan qadamlar (Sheets'da joy ≤ 2000 belgi)
+_QADAM_SOROV_MAX = 200   # bitta buyurtmadan qabul qilinadigan so'rovlar (bot qayta yonguncha)
+_QADAM_KORSAT = 6        # xabarda ko'pi bilan shuncha bosish (oxirgilari)
+_QADAM_OCHILDI_S = 20    # ikonkadan keyin shu vaqt ichida sahifadan ketgan bo'lsa — «ochildi», aks holda «bosildi»
+_QADAM_KECH_S = 120      # qadamdan keyin shuncha kutib, buyurtma xabaridagi qator jim yangilanadi (yangi xabar ketmaydi)
+_QADAM_SON = {}          # order → qabul qilingan so'rovlar soni
+_QADAM_KECH = {}         # order → kutayotgan yangilash (asyncio.Task)
+_QADAM_QATOR_RE = re.compile(r'\n👣 [^\n]*\Z')
+
+
+def _qadam_qator(b, chek=True):
+    """Buyurtma → «👣 Humo nusxalandi 23:02 · Ipak Yo'li ochildi 23:03 · chek 23:09» | '' (sahifada qadam yo'q).
+    Hech narsa bosilmagan bo'lsa — «👣 sahifa ochildi 23:02 · chiqib ketdi 23:03». chek=False — cheksiz «to'ladim» xabari."""
+    q = [x for x in ((b or {}).get('qadam') or []) if isinstance(x, (list, tuple)) and len(x) == 2 and x[0] in _QADAMLAR]
+    if not q:
+        return ''
+    chek_v = str((b or {}).get('chek') or '') if chek else ''
+    chek_v = chek_v if re.fullmatch(r'\d\d:\d\d', chek_v) else ''
+    band = []   # [kalit, matn, ts]
+    for i, (kod, ts) in enumerate(q):
+        tur, _, nom = kod.partition('_')
+        if tur == 'n':
+            x = [kod, _QADAM_KARTA[nom] + ' nusxalandi', ts]
+        elif tur == 'b':
+            bank, usd = nom.removesuffix('_usd'), nom.endswith('_usd')
+            ochildi = any(k == 'ketdi' and 0 <= t - ts <= _QADAM_OCHILDI_S for k, t in q[i + 1:i + 3])
+            x = [kod, _QADAM_BANK[bank] + (' ($)' if usd else '') + (' ochildi' if ochildi else ' bosildi'), ts]
+        elif tur == 'y':
+            if band and band[-1][0] in ('b_' + nom, 'b_' + nom + '_usd'):
+                band.pop()
+            x = [kod, _QADAM_BANK[nom] + ' topilmadi', ts]
+        elif kod == 'chek_xato':
+            x = [kod, 'chek yuborilmadi', ts]
+        elif kod == 'chek_tanlandi' and not chek_v and not any(k in ('chek_ok', 'chek_xato') for k, _ in q[i + 1:]):
+            x = [kod, 'chek tanlandi', ts]
+        else:
+            continue
+        if band and band[-1][0] == x[0]:
+            band.pop()   # ketma-ket bir xil — oxirgi vaqti
+        band.append(x)
+    if not band:
+        band = [['ochildi', 'sahifa ochildi', q[0][1]]]
+        oxir = [x for x in q if x[0] in ('ketdi', 'qaytdi')]
+        if oxir and oxir[-1][0] == 'ketdi' and not chek_v:
+            band.append(['ketdi', 'chiqib ketdi', oxir[-1][1]])
+    qism = [f'{m} {_kk_vaqt(ts)[-5:]}' for _, m, ts in band]
+    if len(qism) > _QADAM_KORSAT:
+        qism = ['…'] + qism[-_QADAM_KORSAT:]
+    if chek_v:
+        qism.append('chek ' + chek_v)
+    return '👣 ' + ' · '.join(qism)
+
+
+def _qadam_matnga(text, entities, b):
+    """Admin xabaridagi 👣 qatori (holat qatoridan oldin) → (yangi text, entities) | None (o'zgarmadi / holat qatori yo'q)."""
+    qator = _qadam_qator(b, chek="(chek yo'q)" not in (text or ''))
+    m = None
+    for m in _HOLAT_QATOR_RE.finditer(text or '') if qator else ():
+        pass
+    if not m:
+        return None
+    bosh, dum = text[:m.start()], text[m.start():]
+    toza = _QADAM_QATOR_RE.sub('', bosh)
+    yangi = toza + '\n' + qator
+    if yangi == bosh:
+        return None
+    chek, fark, ents = _u16(bosh), _u16(yangi) - _u16(bosh), []
+    for x in (entities or []):
+        y = dict(x)
+        if int(y.get('offset', 0)) >= chek:
+            y['offset'] = int(y['offset']) + fark
+        ents.append(y)
+    return yangi + dum, ents
+
+
+def _qadam_yoz(uid, order, kod, ts):
+    """Qadam yozuvga (fayl + Sheets navbati). To'lsa — eng eski ketdi / qaytdi chiqadi, u ham bo'lmasa yangisi yozilmaydi."""
+    with _MIJOZ_LOCK:
+        b = next((x for x in _chek_buyurtmalar(uid) if x.get('order') == order), None)
+        if not b:
+            return False
+        q = [list(x) for x in (b.get('qadam') or [])]
+        if q and q[-1][0] == kod:
+            q[-1][1] = max(int(ts), int(q[-1][1]))
+        else:
+            if len(q) >= _QADAM_MAX:
+                i = next((i for i, x in enumerate(q) if x[0] in ('ketdi', 'qaytdi')), None)
+                if i is None:
+                    return False
+                q.pop(i)
+            q.append([kod, int(ts)])
+            q.sort(key=lambda x: x[1])   # so'rovlar tartibsiz yetib kelishi mumkin
+        b['qadam'] = q
+        _mijoz_saqlash()
+        _mijoz_sync_belgila('b', uid, order)
+        return True
+
+
+def _qadam_ixcham(q):
+    """[[kod, ts], …] → 'ts0|kod.0|kod.12' (Sheets joy JSON ichida `_qad`)."""
+    if not q:
+        return ''
+    t0 = int(q[0][1])
+    return '|'.join([str(t0)] + [f'{k}.{int(t) - t0}' for k, t in q])
+
+
+def _qadam_yech(s):
+    try:
+        t0, *q = str(s).split('|')
+        q = [x.rsplit('.', 1) for x in q[:_QADAM_MAX]]
+        return [[k, int(t0) + int(t)] for k, t in q if k in _QADAMLAR]
+    except ValueError:
+        return []
+
+
+async def _qadam_xabar_kech(uid, order):
+    """To'lov kelmay qolgan buyurtma: qadam tingach buyurtma xabaridagi 👣 qatori jim tahrirlanadi."""
+    try:
+        await asyncio.sleep(_QADAM_KECH_S)
+        _QADAM_KECH.pop(order, None)
+        _, b = _chek_uid_top(order)
+        if b and (b.get('holat') or 'kutilmoqda') == 'kutilmoqda':
+            await _admin_xb_holat(uid, order, b)
+    finally:
+        _QADAM_KECH.pop(order, None)
+
+
+def _holat_matn_b(text, entities, joriy, ts, b, rasm=False):
+    """Holat qatori + 4896: 👣 qatori birga. rasm — caption (Telegram ≤ 1024): sig'masa 👣 siz."""
+    q = _qadam_matnga(text, entities, b)
+    if q:
+        ym = _holat_matn_zanjir(q[0], q[1], joriy, ts, b) or q
+        if not rasm or _u16(ym[0]) <= 1024:
+            return ym
+    return _holat_matn_zanjir(text, entities, joriy, ts, b)
+
+
+def _holat_matn_zanjir(text, entities, joriy, ts, b):
     """3312: «📦 jo'natilgan» buyurtmada to'lov kelib holat to'g'ri «Yo'lda» ga o'tsa — zanjirda «✅ To'landi» ham qoladi."""
     if joriy == 'yolda' and (b or {}).get('jonatildi'):
         ym = _buyurtma_holat_matn(text, entities, 'tolandi', ts, b)
@@ -14193,7 +14338,7 @@ async def _buyurtma_xabar_yangila(chat_id, message_id, xabar, uid, order, b, jor
     surildi = kod in ('ok', 'eski') and b
     ts = (b or {}).get('holat_ts') or time.time()
     yangi_m = _holat_matn_b(xb.get('caption') if rasmli else xb.get('text'),
-                            xb.get('caption_entities') if rasmli else xb.get('entities'), joriy, ts, b) if surildi else None
+                            xb.get('caption_entities') if rasmli else xb.get('entities'), joriy, ts, b, rasmli) if surildi else None
     natija = 'xato'
     if yangi_m:
         natija = await _admin_xb_tahrir(chat_id, message_id, rasmli, yangi_m, klava, uid, order)
@@ -14203,7 +14348,7 @@ async def _buyurtma_xabar_yangila(chat_id, message_id, xabar, uid, order, b, jor
     for x in (b.get('admin_xb') or []) if surildi else ():
         if x.get('m') == message_id:
             continue
-        ym = _holat_matn_b(x.get('t'), x.get('e'), joriy, ts, b)
+        ym = _holat_matn_b(x.get('t'), x.get('e'), joriy, ts, b, x.get('c'))
         if ym:
             await _admin_xb_tahrir(ADMIN_ID, x['m'], x.get('c'), ym, klava, uid, order)
 
@@ -14269,7 +14414,7 @@ async def _admin_xb_holat(uid, order, b):
         klava = _buyurtma_klava(uid, order, joriy, [str(x.get('num')) for x in (b.get('tovar') or []) if x.get('num')], b)
         ts = b.get('holat_ts') or time.time()
         for x in list(b['admin_xb']):
-            ym = _holat_matn_b(x.get('t'), x.get('e'), joriy, ts, b)
+            ym = _holat_matn_b(x.get('t'), x.get('e'), joriy, ts, b, x.get('c'))
             if ym:
                 await _admin_xb_tahrir(ADMIN_ID, x['m'], x.get('c'), ym, klava, uid, order)
             else:
@@ -14981,8 +15126,10 @@ def _chek_admin_matn(b, davomi=False, soz='', yoq=False):
     if davomi:
         return f"{sb}➕ <b>Qo'shimcha</b> — №{o}{izoh}"
     nom = "Mijoz to'ladim dedi (chek yo'q)" if yoq else 'Chek keldi'
+    qad = html_escape(_qadam_qator(dict(b, chek=_kk_vaqt(time.time())[-5:]), chek=not yoq))   # 4896
+    qad = '\n' + qad if qad and len(soz) + len(qad) <= _CHEK_IZOH_SIG else ''   # rasm izohi ≤ 1024
     return (f"{sb}🧾 <b>{nom}</b> — №{o}\n💵 {html_escape(_chek_summa_s(b))}\n"
-            f"👤 {html_escape(b.get('ism') or '—')}{izoh}\n\n"
+            f"👤 {html_escape(b.get('ism') or '—')}{izoh}{qad}\n\n"
             f"⏳ To'lov kutilmoqda\n🕒 {_kk_vaqt(time.time())}")
 
 
@@ -17000,6 +17147,10 @@ def _buyurtma_sheet_joy(b):
         joy['_vk'] = str(b.get('vch_kod'))[:20]
     if b.get('arxiv'):
         joy['_arx'] = int(b['arxiv'])   # 4437: admin «Arxiv»ga olgan vaqt (Apps Script'ga yangi ustunsiz)
+    if b.get('qadam'):   # 4896: Apps Script joy'ni 2000 belgida kesadi — sig'masa qadamlar tashlanadi (JSON buzilmasin)
+        joy['_qad'] = _qadam_ixcham(b['qadam'])
+        if _u16(json.dumps(joy, ensure_ascii=False)) > 1900:
+            joy.pop('_qad')
     d = {'manba': 'sayt' if b.get('manba') == 'sayt' else 'bot'}
     if joy:
         d['joy'] = json.dumps(joy, ensure_ascii=False)
@@ -17027,6 +17178,9 @@ def _buyurtma_joy_ol(z, yozuv):
     ax = j.pop('_arx', None)
     if ax:
         yozuv['arxiv'] = int(ax) if str(ax).isdigit() else int(time.time())   # 4437
+    qad = _qadam_yech(j.pop('_qad', None) or '')
+    if qad:
+        yozuv['qadam'] = qad   # 4896
     yozuv['joy'] = j
 
 
@@ -17540,6 +17694,37 @@ async def chek_holat_endpoint(request):
         return web.json_response({'ok': True, 'holat': _chek_tolov_holat(b)})
     except Exception as e:
         logger.error(f'chek_holat_endpoint: {type(e).__name__}')
+        return web.json_response({'error': 'xato'}, status=500)
+
+
+async def tolov_qadam_endpoint(request):
+    """4896: to'lov sahifasidagi qadam (navigator.sendBeacon, text/plain JSON). {o, c, q: kod, t: ms} — c kaliti mos bo'lmasa 403,
+    q ro'yxatda bo'lmasa 400, chek (_QADAM_SOROV_MAX) dan oshsa 429. Sahifa javobni kutmaydi. t — brauzer vaqti: 3 daqiqadan
+    eski yoki kelajakdagi bo'lsa server vaqti olinadi (bot uyg'onguncha kechikkan so'rov to'g'ri vaqtda tursin)."""
+    try:
+        if (request.content_length or 0) > 1000:
+            return web.json_response({'error': 'katta'}, status=413)
+        data = await request.json()
+        order = str(data.get('o') or '').strip().upper()
+        if not re.fullmatch(r'[A-Z0-9]{4,12}', order) or not _chek_kalit_togri(order, data.get('c')):
+            return web.json_response({'error': 'kalit'}, status=403)
+        kod = data.get('q')
+        if not isinstance(kod, str) or kod not in _QADAMLAR:
+            return web.json_response({'error': 'qadam'}, status=400)
+        uid, b = _chek_uid_top(order)
+        if not b:
+            return web.json_response({'ok': False}, status=404)
+        _QADAM_SON[order] = _QADAM_SON.get(order, 0) + 1
+        if _QADAM_SON[order] > _QADAM_SOROV_MAX:
+            return web.json_response({'error': 'kop'}, status=429)
+        hozir, t = time.time(), data.get('t')
+        ts = t / 1000 if isinstance(t, (int, float)) and hozir - 180 <= t / 1000 <= hozir + 5 else hozir
+        ok = await blok(_qadam_yoz, uid, order, kod, int(ts))
+        if ok and order not in _QADAM_KECH and (b.get('holat') or 'kutilmoqda') == 'kutilmoqda' and b.get('admin_xb'):
+            _QADAM_KECH[order] = asyncio.create_task(_qadam_xabar_kech(uid, order))
+        return web.json_response({'ok': bool(ok)})
+    except Exception as e:
+        logger.error(f'tolov_qadam_endpoint: {type(e).__name__}')
         return web.json_response({'error': 'xato'}, status=500)
 
 
@@ -19280,6 +19465,7 @@ async def main():
     app.router.add_post('/chek_tolov', chek_tolov_endpoint)   # 3397: to'lov sahifasidan chek (kalit — buyurtma HMAC)
     app.router.add_post('/madina', madina_endpoint)   # 5575: chek va buyurtma — faqat Madina
     app.router.add_post('/chek_holat', chek_holat_endpoint)   # 3397: to'lov sahifasi — chek holati
+    app.router.add_post('/tolov_qadam', tolov_qadam_endpoint)   # 4896: to'lov sahifasi — mijoz qadamlari
     app.router.add_post('/chek_yukla', chek_yukla_endpoint)   # 3259: «Buyurtmalarim» dan chek rasmi → bot chati → adminga (bot yo'li bilan bir xil)
     app.router.add_post('/mijoz_tel', mijoz_tel_endpoint)       # BUGUN271: profil — yetkazish raqamini o'zgartirish
     app.router.add_post('/buyurtma_bekor', buyurtma_bekor_endpoint)   # BUGUN225: mijoz buyurtmani bekor qildi
