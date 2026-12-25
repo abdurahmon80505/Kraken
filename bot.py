@@ -5314,6 +5314,32 @@ def _sn_tc_tick(h):
     return True
 
 
+def _tc_aylanma_tick(h):
+    """#4250 (Owner «5tadan qisek 5kunda aylanib keladi»): bir marta chiqqan e'lonlar navbatma-navbat qayta chiqadi — kuniga
+    ay.n ta, ish soatlariga teng yoyilib. Ro'yxat boshidagisi ketadi va oxiriga o'tadi; faol emasi (sotilgan) o'tkazib yuboriladi.
+    Qo'lda qo'yilgan navbat (tn) oldin turadi. _tc_qulf ichida; True — holat o'zgardi."""
+    ay = h['ay']
+    hozir = time.time()
+    if not ay['n'] or not ay['r'] or hozir < ay['b'] or h.get('ish') or h.get('pauza') or \
+            any(not x.get('h') for x in h.get('tn') or []):
+        return False
+    sana = _tc_bugun(h)['sana']
+    if ay['d'] != sana:
+        ay['d'], ay['s'] = sana, 0
+    sek, qadam = _tc_soniya(), (h['oxir'] - h['bosh']) * 3600 / ay['n']
+    if ay['s'] >= ay['n'] or not h['bosh'] * 3600 + ay['s'] * qadam <= sek < h['oxir'] * 3600 or \
+            hozir - max([x[0] for x in h['oxirgi']] or [0]) < max(TASHCO_ORALIQ, qadam / 2):
+        return False
+    for num in list(ay['r']):
+        ay['r'] = [n for n in ay['r'] if n != num] + [num]
+        kalit = _sn_tc_kalit(num)
+        if kalit and hozir - int(h['log'].get(num) or 0) > 20 * 3600:   # guruh bir kunda takrorni o'chiradi
+            ay['s'] += 1
+            _tc_ish_qoy(h, num, kalit, 'aylanma')
+            return True
+    return False
+
+
 def _sn_tc_tekshir(h, nums):
     """'' — TashComp navbatiga qo'ysa bo'ladi."""
     n = str(nums[0])
@@ -5446,8 +5472,10 @@ def sardor_amal(d):
         if amal == 'davom':
             _fonda(sardor_navbat_ishla)
         return {'ok': ok}
-    if amal == 'boshqar' and re.fullmatch(r'pauza|davom|kun=\d{1,2}|(kun|bosh|oxir|reja)[+-]', str(d.get('buyruq') or '')):
+    if amal == 'boshqar' and re.fullmatch(r'pauza|davom|(kun|aylanma)=\d{1,2}|(kun|bosh|oxir|reja|aylanma)[+-]', str(d.get('buyruq') or '')):
         return tashco_boshqar(d['buyruq'])
+    if amal == 'aylanma' and nums:
+        return tashco_aylanma(nums, d.get('boshi'))
     if amal == 'belgi' and nums:
         return tashco_belgi(nums[0], str(d.get('bolim') or ''))
     if amal == 'korinish' and nums:
@@ -9966,6 +9994,8 @@ TASHCO_BOLIMLAR = [   # (kalit, qisqa nom, mavzu nomi, TashkentComp mavzu id'si)
 TASHCO_NOM = {k: n for k, n, _, _ in TASHCO_BOLIMLAR}
 TASHCO_THREAD = {k: t for k, _, _, t in TASHCO_BOLIMLAR}
 TASHCO_HAFTA = 7 * 86400        # bir e'lon — haftada ko'pi bilan bir marta
+TASHCO_AYLANMA_MAX = 20         # #4250: aylanmada kuniga ko'pi
+TASHCO_AYLANMA_ROYXAT = 200
 TASHCO_ORALIQ = 15 * 60         # ikki jonli yuborish orasi kamida (Owner 2026-12-23 #4072: har 15 daqiqada)
 # 5707: kanal posti forward qilinsa (albom / kollaj) TashComp'da rasm(lar) bo'lib, richtext va tugmalarsiz ketardi (4815 dan).
 # Endi kanal postining o'zi rich (richtext + tugmalar) — Owner 2026-12-23 #4048: TashComp'ga KANAL POSTI forward qilinadi;
@@ -10001,7 +10031,8 @@ def _tc_sukut():
             'b': {k: {'on': 1, 'n': 0} for k in TASHCO_NOM},
             'log': {}, 'oxirgi': [], 'klon': {}, 'kunlik': {}, 'sinov': {}, 'ish': {}, 'w': {},
             'rk': TASHCO_REJA_KUN, 'reja': {}, 'tg': {},
-            'kn': [], 'tn': [], 'kt': 0, 'kw': []}   # 4909: Sardor sayti navbati (kanal / TashComp)
+            'kn': [], 'tn': [], 'kt': 0, 'kw': [],   # 4909: Sardor sayti navbati (kanal / TashComp)
+            'ay': {'n': 0, 'r': [], 'b': 0, 'd': '', 's': 0}}   # #4250: aylanma — _tc_aylanma_tick
 
 
 def _tc_tozala(h):
@@ -10036,6 +10067,14 @@ def _tc_tozala(h):
                      if str(n).isdigit() and isinstance(r, dict) and isinstance(r.get('t'), (int, float)) and r.get('k') in TASHCO_NOM}
     s['kn'], s['tn'] = _sn_tozala(h.get('kn')), _sn_tozala(h.get('tn'))   # 4909
     s['kt'] = 1 if h.get('kt') else 0
+    ay = h.get('ay')
+    if isinstance(ay, dict):
+        try:
+            s['ay'] = {'n': min(TASHCO_AYLANMA_MAX, max(0, int(ay.get('n') or 0))), 'b': int(ay.get('b') or 0),
+                       'r': list(dict.fromkeys(str(n) for n in ay.get('r') or [] if str(n).isdigit()))[:TASHCO_AYLANMA_ROYXAT],
+                       'd': str(ay.get('d') or '')[:10], 's': max(0, int(ay.get('s') or 0))}
+        except (TypeError, ValueError):
+            pass
     kw = h.get('kw')
     if isinstance(kw, list) and len(kw) == 2 and isinstance(kw[1], (int, float)):
         s['kw'] = [str(kw[0])[:12], int(kw[1])]
@@ -10411,6 +10450,10 @@ def _tc_ish_eskir(h):
         _TC_JOY['izoh'] = f"⚠️ №{ish['num']}: Jasur 1 soatda olmadi — kompyuter yoqiqmi?"
         if ish.get('sabab') == 'sardor':
             h['tn'].insert(0, {'n': ish.get('n') or [int(ish['num'])]})   # 4909: yuborilmagan — navbat boshiga qaytadi
+        elif ish.get('sabab') == 'aylanma':   # #4250: kompyuter o'chiq edi — shu e'lon boshga qaytadi
+            ay = h['ay']
+            ay['r'] = [str(ish['num'])] + [n for n in ay['r'] if n != str(ish['num'])]
+            ay['s'] = max(0, ay['s'] - 1)
     h['ish'] = {}
     return True
 
@@ -10659,6 +10702,7 @@ def tashco_tick():
                     _tc_ish_qoy(h, tanlov[0], tanlov[1], 'avto')
                     ozg = True
         ozg = _sn_tc_tick(h) or ozg   # 4909: Sardor navbati
+        ozg = _tc_aylanma_tick(h) or ozg   # #4250
     if ozg:
         tashco_saqla()
     if tanlov:
@@ -10815,6 +10859,11 @@ def _tc_amal(amal):
         if m:
             h['kun'] = min(TASHCO_KUN_MAX, max(1, int(m.group(1))))
             _TC_JOY['reja_kerak'] = True
+            return True, ''
+        m = re.fullmatch(r'aylanma(?:=(\d{1,2})|([+-]))', amal)   # #4250: aylanma — kuniga nechta (0 — o'chiq)
+        if m:
+            n = int(m.group(1)) if m.group(1) else h['ay']['n'] + (1 if m.group(2) == '+' else -1)
+            h['ay']['n'] = min(TASHCO_AYLANMA_MAX, max(0, n))
             return True, ''
         m = re.fullmatch(r'(kun|bosh|oxir|reja):?([+-])', amal)
         if m:
@@ -11104,6 +11153,7 @@ def tashco_boss_holat():
                 'bugun': int(kb.get('s', 0)), 'kun': h['kun'], 'oraliq': TASHCO_ORALIQ,
             'bosh': h['bosh'], 'oxir': h['oxir'], 'kun_max': TASHCO_KUN_MAX, 'tn': _sn_royxat(h['tn']),   # 4909
                 'reja_kun': int(h.get('rk') or 0),   # 5476
+                'aylanma': dict(h['ay'], max=TASHCO_AYLANMA_MAX),   # #4250
                 'reja': sorted([{'num': int(n), 'b': r['k'], 't': int(r['t'])} for n, r in (h.get('reja') or {}).items()],
                                key=lambda x: x['t']),
                 'keyingi': int(oxirgi + TASHCO_ORALIQ) if time.time() < oxirgi + TASHCO_ORALIQ else 0,
@@ -11118,7 +11168,7 @@ def tashco_boss_holat():
 
 def tashco_boshqar(buyruq):
     """Boss paneli buyrug'i: bir | kor | pauza | davom → {ok, izoh}."""
-    if buyruq not in ('bir', 'kor', 'pauza', 'davom') and not re.fullmatch(r'kun=\d{1,2}|(kun|bosh|oxir|reja)[+-]', str(buyruq)):   # 4909
+    if buyruq not in ('bir', 'kor', 'pauza', 'davom') and not re.fullmatch(r'(kun|aylanma)=\d{1,2}|(kun|bosh|oxir|reja|aylanma)[+-]', str(buyruq)):   # 4909
         return {'ok': False, 'izoh': "Bunday buyruq yo'q"}
     if not tashco_yukla():
         return {'ok': False, 'izoh': "Holat jadvaldan o'qilmadi — keyinroq"}
@@ -11129,6 +11179,19 @@ def tashco_boshqar(buyruq):
         izoh = _TC_JOY['izoh'] or '✅'
         _TC_JOY['izoh'] = ''
     return {'ok': not izoh.startswith(('⚠️', '⏳')) or (buyruq == 'bir' and 'hozir yuboradi' in izoh), 'izoh': izoh}
+
+
+def tashco_aylanma(nums, boshi=None):
+    """#4250: aylanma ro'yxati (berilgan tartibda) va qachondan boshlanishi (epoch). Kuniga nechta — boshqar «aylanma=N»."""
+    if not tashco_yukla():
+        return {'ok': False, 'xato': 'holat yuklanmadi'}
+    with _tc_qulf:
+        ay = _TC_JOY['h']['ay']
+        ay['r'] = [str(n) for n in nums][:TASHCO_AYLANMA_ROYXAT]
+        if str(boshi or '').isdigit():
+            ay['b'] = int(boshi)
+        javob = dict(ay)
+    return {'ok': tashco_saqla(), 'ay': javob}
 
 
 def tashco_belgi(num, bolim):
