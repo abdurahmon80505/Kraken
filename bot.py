@@ -14865,6 +14865,7 @@ def _chek_topshir(uid, user, order, xabarlar, fid):
             _chek_adminga(uid, b, m, davomi=True)
         with _CHEK_QULF:
             _CHEK_OYNA[uid] = {'order': order, 't': time.time()}
+        _mch_belgi(uid, order, next((m for m in mids if isinstance(m, dict) and (m.get('photo') or m.get('document'))), mids[0]))
         _chek_yubor(uid, _chek_matn(
             til, f"✅ <b>Chek yuborildi, admin tekshiryapti</b>\nBuyurtma №{o}. Tasdiqlangach shu yerga xabar keladi.",   # 3397: sayt / to'lov sahifasi bilan bir matn
             f"✅ <b>Чек отправлен, админ проверяет</b>\nЗаказ №{o}. После подтверждения придёт сообщение сюда."),
@@ -14994,6 +14995,7 @@ def _chek_qabul(uid, user, message):
                 _chek_adminga(uid, b, message, davomi=True)
                 if fid:
                     _chek_belgi(uid, order, chek_fid=([fid] + list(b.get('chek_fid') or []))[:10])
+                _mch_belgi(uid, order, message, qoshimcha=True)
         return 'davomi'
     til = _chek_tel_til(user, nishon)
     if holat == 'qosh':
@@ -15001,6 +15003,7 @@ def _chek_qabul(uid, user, message):
         if _chek_adminga(uid, nishon, message, davomi=True):
             if fid:
                 _chek_belgi(uid, order, chek_fid=([fid] + list(nishon.get('chek_fid') or []))[:10])
+            _mch_belgi(uid, order, message, qoshimcha=True)
             _chek_yubor(uid, _chek_matn(til, f"➕ Qo'shildi — buyurtma №{o}. Admin ko'radi.",
                                         f"➕ Добавлено — заказ №{o}. Админ увидит."))
             return 'qosh'
@@ -15155,9 +15158,158 @@ async def chek_eslatma_loop():
             n = await blok(_chek_eslatma_ish)
             if n:
                 logger.info(f'chek: {n} ta eslatma adminga yuborildi')
+            await blok(_chiqar_eslatma_ish)   # 5575
         except Exception as e:
             logger.error(f'chek_eslatma_loop: {type(e).__name__}')
         await asyncio.sleep(CHEK_ESLATMA_ORALIQ_S)
+
+
+# ══ 5575: chek → Madina ══
+# Owner (2026-12-22): «kartaga tushgan pulni chek bilan solishtirsin». Bot Madinaga o'zi yozmaydi — Madina har 30 soniyada /madina dan
+# so'raydi (Madina o'chiq bo'lsa keyin oladi; mijoz ham, Owner xabari ham uni kutmaydi). Belgi — `yetkaz` lug'atida (Sheets'da qoladi):
+# mch — {t: chek vaqti, f: file_id, k: 'photo'|'document', m: mime, n: nechanchi chek} · chq — {t: «Chiqarib yuborasizmi?» ketgan, e: eslatma}.
+MADINA_KUN = 14        # yopilgan buyurtmalar shuncha kun ko'rinadi (taksi / to'lov bog'lash uchun)
+CHIQAR_ESLATMA_S = 3600
+
+
+def _madina_kalit():
+    """Kalit bot tokenidan chiqariladi (yangi muhit o'zgaruvchisi kerak emas) — Madina shu qiymatni o'z sirlarida saqlaydi."""
+    return hmac.new(BOT_TOKEN.encode(), b'madina-chek', hashlib.sha256).hexdigest()
+
+
+def _mch_belgi(uid, order, xabar, qoshimcha=False):
+    """Chek qabul qilindi — Madina uchun belgi. qoshimcha — keyingi xabar: faqat birinchisida fayl bo'lmagan bo'lsa. Xato chek oqimini to'xtatmaydi."""
+    try:
+        x = xabar if isinstance(xabar, dict) else {}
+        if x.get('photo'):
+            f, k, m = x['photo'][-1].get('file_id') or '', 'photo', 'image/jpeg'
+        else:
+            d = x.get('document') or {}
+            f, k, m = d.get('file_id') or '', 'document', str(d.get('mime_type') or '')[:60]
+        with _MIJOZ_LOCK:
+            b = next((y for y in _mijoz_ol(uid)['buyurtma'] if y.get('order') == order), None)
+            eski = ((b or {}).get('yetkaz') or {}).get('mch') or {}
+        if not b or (qoshimcha and (not f or eski.get('f'))):
+            return
+        _qarz_belgi(uid, order, mch={'t': int(time.time()), 'f': f, 'k': k if f else '', 'm': m if f else '',
+                                     'n': int(eski.get('n') or 0) + 1})
+    except Exception as e:
+        logger.error(f'mch_belgi: {type(e).__name__}')
+
+
+def _madina_buyurtma(b):
+    """Buyurtma — Madinaga kerakli maydonlar (telefon, manzil ketmaydi)."""
+    usd, som, kurs = _chek_summa(b)
+    yet = int(-(-(float(b.get('yetkazish') or 0) * kurs) // 1000)) * 1000 if kurs and b.get('yetkazish') else 0
+    c = (b.get('yetkaz') or {}).get('mch') or {}
+    return {'order': b.get('order'), 'ts': int(b.get('ts') or 0), 'holat': b.get('holat'), 'holat_ts': int(b.get('holat_ts') or 0),
+            'ochiq': _tolov_kut(b), 'naqd': _naqdmi(b), 'ism': b.get('ism') or '', 'nik': b.get('nik') or '',
+            'tovar': ', '.join(str(x.get('nom') or '') for x in (b.get('tovar') or []))[:200],
+            'usd': usd, 'som': som, 'yetkazish': yet, 'tur': b.get('tur') or (b.get('joy') or {}).get('tur') or '',
+            'chek': {'t': c.get('t'), 'n': c.get('n'), 'fayl': bool(c.get('f'))} if c else None}
+
+
+def _madina_royxat():
+    chegara = time.time() - MADINA_KUN * 86400
+    with _MIJOZ_LOCK:
+        hammasi = [dict(b) for m in _MIJOZ.values() for b in (m or {}).get('buyurtma') or []]
+    return [_madina_buyurtma(b) for b in hammasi if b.get('order') and not b.get('sovga') and b.get('holat') != 'bekor' and (
+        _tolov_kut(b) or max(float(b.get('ts') or 0), float(b.get('holat_ts') or 0)) >= chegara)]
+
+
+def _madina_rasm(order):
+    """(baytlar, mime) | None — chek fayli Telegram'dan."""
+    _, b = _chek_uid_top(order)
+    c = ((b or {}).get('yetkaz') or {}).get('mch') or {}
+    url = tg_file_url(c['f']) if c.get('f') else ''
+    if not url:
+        return None
+    try:
+        r = req.get(url, timeout=30)
+        return (r.content, c.get('m') or 'application/octet-stream') if r.ok and r.content else None
+    except Exception as e:
+        logger.error(f'madina_rasm: {_maxfiy(e)}')
+        return None
+
+
+def _chiqar_soroq(uid, order, eslatma=False):
+    """To'landi — Owner'ga YANGI xabar (tahrirlangan xabar bildirishnoma bermaydi) + jo'natish tugmasi. Bir marta; eslatma — yana bir marta."""
+    with _MIJOZ_LOCK:
+        x = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == order), None)
+        chq = dict(((x or {}).get('yetkaz') or {}).get('chq') or {})
+        if not x or chq.get('e' if eslatma else 't'):
+            return ''
+        jonat = x.get('holat') == 'tolandi'
+        if eslatma and not jonat:
+            return ''
+        _qarz_belgi(uid, order, chq=dict(chq, **{'e' if eslatma else 't': int(time.time())}))
+        b = dict(x)
+    p = {'chat_id': ADMIN_ID, 'text': f"✅ №{order} to'landi." if not eslatma else f"⏰ №{order} hali chiqarilmadi."}
+    if jonat:
+        if not eslatma:
+            p['text'] += ' Tayyormi?' if _ozimmi(b) else ' Chiqarib yuborasizmi?'
+        e, nom = _holat_tugma(b, 'yolda')
+        p['reply_markup'] = {'inline_keyboard': [[{'text': f'{e} {nom}', 'callback_data': f'bh:yolda:{uid}:{order}'}]]}
+    natija, _ = _kk_tg('sendMessage', p, urinish=3)
+    if natija not in ('yuborildi', 'noaniq'):
+        _qarz_belgi(uid, order, chq=chq or None)
+    return natija
+
+
+def _chiqar_eslatma_ish(hozir=None):
+    """To'landi deb belgilangan, 1 soatdan beri chiqarilmagan buyurtma — bitta eslatma (kechasi emas, ertalab)."""
+    hozir = int(hozir if hozir is not None else time.time())
+    if _chek_tun(hozir):
+        return 0
+    with _MIJOZ_LOCK:
+        nomzod = [(int(u), b.get('order')) for u, m in _MIJOZ.items() for b in m['buyurtma']
+                  if b.get('holat') == 'tolandi' and ((b.get('yetkaz') or {}).get('chq') or {}).get('t')
+                  and not b['yetkaz']['chq'].get('e') and hozir - int(b['yetkaz']['chq']['t']) >= CHIQAR_ESLATMA_S]
+    return sum(1 for u, o in nomzod if _chiqar_soroq(u, o, eslatma=True) in ('yuborildi', 'noaniq'))
+
+
+async def _madina_tolandi(order):
+    """«✅ To'lov keldi» tugmasi bilan bir xil yo'l; keyin Owner'ga yangi xabar. Qayta chaqirilsa ('eski') mijozga takror ketmaydi."""
+    uid, b = await blok(_chek_uid_top, order)
+    if not b:
+        return 'topilmadi'
+    kod, b = await blok(_buyurtma_holat_qoy, uid, order, 'tolandi')
+    if kod == 'ok':
+        await _admin_xb_holat(uid, order, b)
+        natija = await blok(_buyurtma_mijozga, uid, b, 'tolandi')
+        await _buyurtma_holat_yakun(ADMIN_ID, uid, order, b, kod, natija)
+    if kod in ('ok', 'eski'):
+        await blok(_chiqar_soroq, uid, order)
+    return kod
+
+
+async def madina_endpoint(request):
+    """5575: faqat Madina (X-Madina-Kalit). {amal: 'royxat', v} · {amal: 'rasm', order} → fayl · {amal: 'tolandi', order}."""
+    if not hmac.compare_digest(str(request.headers.get('X-Madina-Kalit') or '').encode(), _madina_kalit().encode()):
+        return web.json_response({'error': 'kalit'}, status=403)
+    try:
+        data = await request.json()
+        if _mijoz_sync_yoqilgan() and not _MIJOZ_YUKLANDI.is_set():   # bot qayta yongan, buyurtmalar hali yuklanmagan
+            return web.json_response({'ok': False, 'error': 'yuklanmoqda'}, status=503)
+        amal = data.get('amal')
+        if amal == 'royxat':
+            r = await blok(_madina_royxat)
+            v = hashlib.sha256(json.dumps(r, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+            return web.json_response({'ok': True, 'v': v} if data.get('v') == v else {'ok': True, 'v': v, 'buyurtma': r})
+        order = str(data.get('order') or '').strip().upper()
+        if not re.fullmatch(r'[A-Z0-9]{4,12}', order):
+            return web.json_response({'error': 'order'}, status=400)
+        if amal == 'rasm':
+            f = await blok(_madina_rasm, order)
+            return web.Response(body=f[0], headers={'Content-Type': 'application/octet-stream', 'X-Mime': f[1]}) if f \
+                else web.json_response({'ok': False}, status=404)
+        if amal == 'tolandi':
+            kod = await _madina_tolandi(order)
+            return web.json_response({'ok': kod in ('ok', 'eski'), 'kod': kod})
+        return web.json_response({'error': 'amal'}, status=400)
+    except Exception as e:
+        logger.error(f'madina_endpoint: {type(e).__name__}')
+        return web.json_response({'error': 'xato'}, status=500)
 
 
 # ══ 4651: ochiq qolgan buyurtmalar — haftada 2 marta (4845: dushanba, payshanba) Owner'ga bitta ro'yxat ══
@@ -17127,6 +17279,7 @@ def _chek_tolovdan(uid, order, rasm=b'', nom='chek', mime='application/octet-str
     fid = (((x.get('photo') or [{}])[-1]).get('file_unique_id') or (x.get('document') or {}).get('file_unique_id') or '')
     _chek_belgi(uid, order, chek=_kk_vaqt(time.time())[-5:],
                 chek_fid=(([fid] if fid else []) + list(b.get('chek_fid') or []))[:10])
+    _mch_belgi(uid, order, x)
     return 'qabul'
 
 
@@ -18848,6 +19001,7 @@ async def main():
     app.router.add_post('/buyurtma', buyurtma_endpoint)
     app.router.add_post('/mijoz_holat', mijoz_holat_endpoint)   # BUGUN225: profil — raqamlar (BUGUN271: to'liq, faqat egasiga) + Buyurtmalarim
     app.router.add_post('/chek_tolov', chek_tolov_endpoint)   # 3397: to'lov sahifasidan chek (kalit — buyurtma HMAC)
+    app.router.add_post('/madina', madina_endpoint)   # 5575: chek va buyurtma — faqat Madina
     app.router.add_post('/chek_holat', chek_holat_endpoint)   # 3397: to'lov sahifasi — chek holati
     app.router.add_post('/chek_yukla', chek_yukla_endpoint)   # 3259: «Buyurtmalarim» dan chek rasmi → bot chati → adminga (bot yo'li bilan bir xil)
     app.router.add_post('/mijoz_tel', mijoz_tel_endpoint)       # BUGUN271: profil — yetkazish raqamini o'zgartirish
