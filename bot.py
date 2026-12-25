@@ -17211,6 +17211,8 @@ def _mijoz_sync_yubor():
             if k[0] == 't':
                 par = {'user_id': k[1], 'akkaunt': (m or {}).get('tels', {}).get('akkaunt', ''),
                        'dostavka': (m or {}).get('tels', {}).get('dostavka', '')}
+                if m and 'saq' in m:   # 4898
+                    par['saqlangan'] = json.dumps(m['saq'], separators=(',', ':'))
                 data = None
             else:
                 b = None if _admin_mi(k[1]) else next((x for x in (m or {}).get('buyurtma', []) if x.get('order') == k[2]), None)
@@ -17259,6 +17261,11 @@ def _mijoz_sheet_birlash(j):
                     m['tels'][tur] = t[tur]
                 else:
                     m['tels'].pop(tur, None)
+            if t.get('saqlangan'):   # 4898 (eski Apps Script ustunni bermaydi — tegilmaydi)
+                try:
+                    m['saq'] = _saq_toza(json.loads(t['saqlangan']))
+                except (ValueError, TypeError):
+                    pass
         for b in (j.get('buyurtma') or []):
             uid, order = str(b.get('user_id') or ''), str(b.get('order') or '')
             if not uid or not order or _admin_mi(uid):   # 3490: Sheets'da qolgan admin qatori — xotiraga olinmaydi
@@ -17519,9 +17526,60 @@ async def mijoz_holat_endpoint(request):
                          'tovar': [{'num': x.get('num'), 'nom': x.get('nom'), 'narx': x.get('narx'), 'soni': x.get('soni') or 1}
                                    for x in (b.get('tovar') or [])]}
                         for b in m['buyurtma']]
-        return web.json_response({'ok': True, 'tels': tels, 'buyurtma': buyurtma})
+            saq = _saq_javob(m)
+        return web.json_response({'ok': True, 'tels': tels, 'buyurtma': buyurtma, **saq})
     except Exception as e:
         logger.error(f'mijoz_holat_endpoint: {e}')
+        return web.json_response({'error': 'xato'}, status=500)
+
+
+SAQ_MAX = 300
+
+
+def _saq_toza(a):
+    """4898: e'lon raqamlari — takrorsiz, musbat, oxirgi SAQ_MAX tasi."""
+    r = []
+    for x in (a if isinstance(a, list) else []):
+        if isinstance(x, bool) or not re.fullmatch(r'\d{1,8}', str(x)):
+            continue
+        n = int(x)
+        if n > 0 and n not in r:
+            r.append(n)
+    return r[-SAQ_MAX:]
+
+
+def _saq_tayyor():
+    """Sheets hali o'qilmagan bo'lsa ro'yxat berilmaydi va olinmaydi: bo'sh ro'yxat mijoznikini o'chirib yubormasin."""
+    return _MIJOZ_YUKLANDI.is_set() or not _mijoz_sync_yoqilgan()
+
+
+def _saq_javob(m):
+    """saq_yangi — bu akkauntda ro'yxat hali ochilmagan: sayt qurilmadagisini to'liq yuboradi."""
+    if not _saq_tayyor():
+        return {}
+    return {'saqlangan': list(m.get('saq') or []), 'saq_yangi': 'saq' not in m}
+
+
+async def saqlangan_endpoint(request):
+    """4898: saqlangan e'lonlar akkauntda. {initData | vebTok, qosh: [raqam], ochir: [raqam]} → {ok, saqlangan}. uid faqat imzodan."""
+    try:
+        data = await request.json()
+        uid = sorov_uid(data)
+        if not uid:
+            return web.json_response({'error': 'Imzo notogri'}, status=401)
+        if not _saq_tayyor():
+            return web.json_response({'error': 'band'}, status=503)
+        qosh, ochir = _saq_toza(data.get('qosh')), set(_saq_toza(data.get('ochir')))
+        with _MIJOZ_LOCK:
+            m = _mijoz_ochiq(uid)
+            yangi = _saq_toza([n for n in m.get('saq') or [] if n not in ochir] + qosh)
+            if yangi != m.get('saq'):
+                m['saq'] = yangi
+                _mijoz_saqlash()
+                _mijoz_sync_belgila('t', uid)
+        return web.json_response({'ok': True, 'saqlangan': yangi})
+    except Exception as e:
+        logger.error(f'saqlangan_endpoint: {type(e).__name__}')
         return web.json_response({'error': 'xato'}, status=500)
 
 
@@ -19467,6 +19525,7 @@ async def main():
     app.router.add_post('/chek_holat', chek_holat_endpoint)   # 3397: to'lov sahifasi — chek holati
     app.router.add_post('/tolov_qadam', tolov_qadam_endpoint)   # 4896: to'lov sahifasi — mijoz qadamlari
     app.router.add_post('/chek_yukla', chek_yukla_endpoint)   # 3259: «Buyurtmalarim» dan chek rasmi → bot chati → adminga (bot yo'li bilan bir xil)
+    app.router.add_post('/saqlangan', saqlangan_endpoint)       # 4898: saqlangan e'lonlar akkauntda
     app.router.add_post('/mijoz_tel', mijoz_tel_endpoint)       # BUGUN271: profil — yetkazish raqamini o'zgartirish
     app.router.add_post('/buyurtma_bekor', buyurtma_bekor_endpoint)   # BUGUN225: mijoz buyurtmani bekor qildi
     app.router.add_post('/buyurtma_qabul', buyurtma_qabul_endpoint)   # 3288: mijoz «✅ Qabul qilib oldim»
