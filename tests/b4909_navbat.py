@@ -285,6 +285,53 @@ hol = bot.sardor_holat()['tc']
 sinov('holat: soatlar, son, navbat', hol['kun'] == H['kun'] and hol['bosh'] == H['bosh'] and len(hol['tn']) == 2, hol)
 sinov('begona buyruq — yo\'q', not bot.sardor_amal({'amal': 'boshqar', 'buyruq': 'bir'})['ok'])
 
+print('— TashComp aylanmasi (#4250)')
+boshla()
+H = bot._TC_JOY['h']
+soat = [1_800_000_000.0]
+asl_vaqt, bot.time.time = bot.time.time, lambda: soat[0]
+bot.elon_status = lambda e: e.get('status')
+bosh_kun, H['bosh'], H['oxir'], H['kun'] = H['bosh'], 9, 23, 56
+
+
+def bir_kun(kun, jasur=True):
+    ketdi = []
+    bugun = {'sana': f'2027-01-{kun:02d}', 's': 0, 'b': {}}
+    bot._tc_bugun = lambda h: bugun
+    for daq in range(0, 24 * 60, 5):
+        vaqt[0], soat[0] = daq * 60, 1_800_000_000.0 + kun * 86400 + daq * 60
+        bot.tashco_tick()
+        if H['ish'] and jasur:
+            ketdi.append((str(H['ish']['num']), round(daq / 60, 1)))
+            bot.tashco_natija(H['ish']['num'], 900 + daq, 'f')
+    return ketdi
+
+
+asl_bugun = bot._tc_bugun
+sinov('sukut — o\'chiq', bir_kun(1) == [], H['ay'])
+bot.sardor_amal({'amal': 'aylanma', 'num': [7, 8, 9, 6], 'boshi': 1_800_000_000 + 3 * 86400})
+sinov('richag: kuniga 2 ta', bot.sardor_amal({'amal': 'boshqar', 'buyruq': 'aylanma=2'})['ok'] and H['ay']['n'] == 2, H['ay'])
+sinov('boshlanish kunigacha jim', bir_kun(2) == [], H['ay'])
+k = bir_kun(3)
+sinov('kuniga 2 ta, kun bo\'yi yoyilgan', k == [('7', 9.0), ('8', 16.0)], k)
+k = bir_kun(4)
+sinov('sotilgani (6) o\'tadi, qaytadan boshlanadi', [x[0] for x in k] == ['9', '7'], k)
+bot.sardor_amal({'amal': 'boshqar', 'buyruq': 'aylanma=9'})
+k = bir_kun(5)
+sinov('bir kunda bir telefon ikki marta emas', sorted(x[0] for x in k) == ['7', '8', '9'], k)
+bot.sardor_amal({'amal': 'boshqar', 'buyruq': 'pauza'})
+sinov('pauzada ketmaydi', bir_kun(6) == [])
+bot.sardor_amal({'amal': 'boshqar', 'buyruq': 'davom'})
+bot.sardor_amal({'amal': 'boshqar', 'buyruq': 'aylanma=2'})
+bosh = [n for n in H['ay']['r'] if n != '6'][0]
+bir_kun(7, jasur=False)
+sinov('kompyuter o\'chiq — e\'lon yo\'qolmaydi', bosh in ([str(H['ish'].get('num'))] + H['ay']['r'][:1]), (bosh, H['ay'], H['ish']))
+sinov('saqlab-o\'qish aynan', bot._tc_tozala(json.loads(json.dumps(H)))['ay'] == H['ay'], H['ay'])
+sinov('holatda ko\'rinadi', bot.sardor_holat()['tc'].get('aylanma', {}).get('n') == 2, bot.sardor_holat()['tc'].keys())
+H['ish'] = {}
+sinov('0 — o\'chadi', bot.sardor_amal({'amal': 'boshqar', 'buyruq': 'aylanma=0'})['ok'] and bir_kun(8) == [], H['ay'])
+bot.time.time, bot._tc_bugun = asl_vaqt, asl_bugun
+
 print('— chegara, kalit')
 t = bot._tc_tozala(json.loads(json.dumps(H)))
 sinov('saqlab-o\'qish aynan', t['tn'] == H['tn'] and t['kn'] == H['kn'] and t['kt'] == H['kt'])
