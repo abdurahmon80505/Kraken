@@ -15651,13 +15651,13 @@ async def madina_endpoint(request):
 # ══ 4651: ochiq qolgan buyurtmalar — haftada 2 marta (4845: dushanba, payshanba) Owner'ga bitta ro'yxat ══
 # Owner (2026-11-26): «ko'p buyurtma yuborilgan, lekin "kutilmoqda" da qolgan, Ombor'da sotuv yozilmagan (S3CZVC — bir oy).
 # Logda turishi yetmaydi — yopilmaguncha eslatib tursin». 3 kundan eski kutilmoqda / tolandi / yolda buyurtmalar (14+ kun — 🔴, tepada)
-# har 3-kun (Toshkent kun raqami % 3 == 0, 10:00 dan keyin) bitta xabarda; har biriga «📦 Yetkazildi» / «❌ Bekor». Yopilmaguncha har
-# safar ro'yxatda qoladi. Tugmalar mijozga HECH NARSA yubormaydi:
-#   📦 → holat «yopildi» (baho so'ralmaydi) → _buyurtma_holat_yakun dagi oqim: Store sotuvYoz (xaridor, telefon, narx) → Ombor
-#        omborBuyurtmaSinx (soni kamayadi) → kanal posti. ❌ → ikkinchi bosish bilan tasdiq → holat «bekor» (mijoz bekor yo'li kabi:
-#        bron bo'shaydi, sinx → Store sotuvBekor → Ombor'ga qaytadi).
-# Pastida — Ombor'da Store'dan tashqari xaridorsiz yozilgan sotuvlar (Store AS omborXaridorsiz → Ombor xaridorsizSotuv, 30 kun).
-# Qo'lda: admin /ochiq — ro'yxat hozir. Yuborilgan kun — OCHIQ_FAYL (Render qayta yonsa shu kun ikkinchi marta ketmasin).
+# bo'lsa — bitta qisqa xabar «📋 Ochiq buyurtmalar: N ta» + web_app tugma → sayt ?p=buyurtma (4687; ilgari — ko'p qatorli ro'yxat
+# va har biriga 📦 / ❌). Yopish endi saytda: /admin_buyurtma amal=ochiq_yop | ochiq_bekor → _ochiq_yop. Mijozga HECH NARSA ketmaydi:
+#   ochiq_yop → holat «yopildi» (baho so'ralmaydi) → _buyurtma_holat_yakun dagi oqim: Store sotuvYoz (xaridor, telefon, narx) → Ombor
+#        omborBuyurtmaSinx (soni kamayadi) → kanal posti. ochiq_bekor → holat «bekor» (mijoz bekor yo'li kabi: bron bo'shaydi,
+#        sinx → Store sotuvBekor → Ombor'ga qaytadi).
+# Ombor'dagi xaridorsiz sotuvlar — saytda «🛠 Tuzatishlar» bo'limida (39-tuzatish.js).
+# Qo'lda: admin /ochiq — hozir. Yuborilgan kun — OCHIQ_FAYL (Render qayta yonsa shu kun ikkinchi marta ketmasin).
 OCHIQ_KUN = 3                  # shundan eski buyurtma ro'yxatga kiradi
 OCHIQ_HAFTA = (0, 3)           # 4845: ro'yxat kunlari — dushanba, payshanba (Owner 2026-12-03: «bir haftada ikki marta eslatib tursin»)
 OCHIQ_QIZIL_KUN = 14
@@ -15674,8 +15674,13 @@ def _ochiq_kun(ts):
     return int((ts + 5 * 3600) // 86400)
 
 
-def _ochiq_royxat(hozir=None):
-    """[(kun, uid, b nusxa)] — eng eskisi boshida. Sinov va admin buyurtmalari kirmaydi."""
+def _ochiq_faol(hozir=None, eng_kam=None):
+    """4687: arxivga olinmagan ochiq buyurtmalar — saytdagi «Ochiq» bo'limi bilan bir xil."""
+    return [x for x in _ochiq_royxat(hozir, eng_kam) if not x[2].get('arxiv')]
+
+
+def _ochiq_royxat(hozir=None, eng_kam=None):
+    """[(kun, uid, b nusxa)] — eng_kam (sukut OCHIQ_KUN) kundan eski, eng eskisi boshida. Sinov va admin buyurtmalari kirmaydi."""
     hozir = hozir if hozir is not None else time.time()
     r = []
     with _MIJOZ_LOCK:
@@ -15686,7 +15691,7 @@ def _ochiq_royxat(hozir=None):
                 if (b.get('holat') or 'kutilmoqda') not in OCHIQ_HOLAT or b.get('sinov') or not b.get('order'):
                     continue
                 kun = int((hozir - float(b.get('ts') or hozir)) // 86400)
-                if kun >= OCHIQ_KUN:
+                if kun >= (OCHIQ_KUN if eng_kam is None else eng_kam):
                     r.append((kun, uid, dict(b)))
     r.sort(key=lambda x: -x[0])
     return r
@@ -15731,16 +15736,16 @@ def _ochiq_xaridorsiz():
 
 def _ochiq_yubor(chat_id=None, hozir=None):
     """Ro'yxatni yuboradi. Natija — _kk_tg natijasi; bo'sh (hech narsa yo'q) — 'bosh'."""
-    royxat, xs = _ochiq_royxat(hozir), _ochiq_xaridorsiz()
-    if not royxat and not xs:
+    # 4687: bitta qisqa xabar — son + Store'dagi ro'yxat (Owner #1214). Son — sahifadagi «Ochiq» bilan bir xil: yoshi qat'i nazar,
+    # arxivsiz; o'zi (chat_id'siz) faqat OCHIQ_KUN dan eskisi bo'lsa yuboriladi. Xaridorsiz sotuvlar — sayt «🛠 Tuzatishlar»da.
+    soni = len(_ochiq_faol(hozir, 0))
+    if not soni or (not chat_id and not _ochiq_faol(hozir)):
         if chat_id:   # /ochiq — javobsiz qolmasin
             send_msg(chat_id, "✅ Ochiq buyurtma yo'q")
         return 'bosh'
-    matn, klava = _ochiq_matn_klava(royxat, xs)
-    p = {'chat_id': chat_id or ADMIN_ID, 'text': matn, 'parse_mode': 'HTML', 'link_preview_options': {'is_disabled': True}}
-    if klava:
-        p['reply_markup'] = klava
-    natija, _ = _kk_tg('sendMessage', p, urinish=2)
+    natija, _ = _kk_tg('sendMessage', {
+        'chat_id': chat_id or ADMIN_ID, 'text': f'📋 Ochiq buyurtmalar: {soni} ta',
+        'reply_markup': {'inline_keyboard': [[{'text': '📋 Ochish', 'web_app': {'url': SAYT_URL + '?p=buyurtma'}}]]}}, urinish=2)
     return natija
 
 
@@ -15777,15 +15782,8 @@ def _ochiq_boss_matn():
     return {'ok': True, 'soni': len(royxat) + len(xs), 'matn': _html.unescape(re.sub(r'<[^>]+>', '', matn))}
 
 
-async def _ochiq_boss_yop(order, holat):
-    """5518: {ok, natija} — holat 'yopildi' (Store + Ombor sotuvi) | 'bekor'. Mijozga xabar — tugmadagidek."""
-    if holat not in ('yopildi', 'bekor') or not re.fullmatch(r'[A-Z0-9]{4,12}', order):
-        return {'ok': False, 'xato': 'order / holat'}
-    with _MIJOZ_LOCK:
-        uid = next((u for u, m in _MIJOZ.items() if any(x.get('order') == order for x in m['buyurtma'])), None)
-    if uid is None:
-        return {'ok': False, 'xato': 'topilmadi'}
-    uid = int(uid)
+async def _ochiq_yop(uid, order, holat):
+    """Ochiq buyurtmani yopadi / bekor qiladi — mijozga xabar YO'Q (📦 / ❌ tugmalari oqimi). Qaytaradi (kod, b)."""
     if holat == 'yopildi':
         kod, b = await blok(_buyurtma_holat_qoy, uid, order, 'yopildi')
         if kod == 'ok':
@@ -15794,6 +15792,19 @@ async def _ochiq_boss_yop(order, holat):
         kod, b = await blok(_ochiq_bekor_qoy, uid, order)
     if kod == 'ok':
         asyncio.create_task(_admin_xb_holat(uid, order, b))
+    return kod, b
+
+
+async def _ochiq_boss_yop(order, holat):
+    """5518: {ok, natija} — holat 'yopildi' (Store + Ombor sotuvi) | 'bekor'. Mijozga xabar — tugmadagidek."""
+    if holat not in ('yopildi', 'bekor') or not re.fullmatch(r'[A-Z0-9]{4,12}', order):
+        return {'ok': False, 'xato': 'order / holat'}
+    with _MIJOZ_LOCK:
+        uid = next((u for u, m in _MIJOZ.items() if any(x.get('order') == order for x in m['buyurtma'])), None)
+    if uid is None:
+        return {'ok': False, 'xato': 'topilmadi'}
+    kod, b = await _ochiq_yop(int(uid), order, holat)
+    if kod == 'ok':
         return {'ok': True, 'natija': holat}
     return {'ok': False, 'xato': _HOLAT_ADMIN_NOM.get((b or {}).get('holat'), 'topilmadi')}
 
@@ -18461,7 +18472,8 @@ async def admin_tikla_endpoint(request):
 async def admin_buyurtma_endpoint(request):
     """3288: admin saytdan bosqichni suradi. multipart: initData (FAQAT ADMIN_ID), uid, order, amal —
     'isbot' (rasm — JPEG ≤ 900 KB, yoki havola — https) → «yolda», mijozga rasm / havola bilan xabar ·
-    'qabul' → «yetkazildi» (qabul_kim 'admin') · 'yop' → «yopildi». Mijozga xabar ketadi; tasdiqlangan buyurtma — Store'ga
+    'qabul' → «yetkazildi» (qabul_kim 'admin') · 'yop' → «yopildi» ·
+    'ochiq_yop' / 'ochiq_bekor' (4687) → «yopildi» / «bekor», mijozga xabarsiz. Qolganida mijozga xabar ketadi; tasdiqlangan buyurtma — Store'ga
     sotuv yozuvi (fonda, takror yozilmaydi — bot tugmasi bilan bir xil). Javob: {ok, holat, mijozga, takror, yetkaz}."""
     try:
         try:
@@ -18473,12 +18485,21 @@ async def admin_buyurtma_endpoint(request):
         mid, order, amal = str(form.get('uid') or '').strip(), _order_ol(form.get('order')), str(form.get('amal') or '')
         # 5712: jim=1 (faqat «yop») — mijozga xabar ham, Store sotuv yozuvi ham yo'q (allaqachon yopilgan buyurtmani qayta yopish)
         jim = amal == 'yop' and str(form.get('jim') or '') == '1'
-        if not mid.isdigit() or not order or amal not in ('isbot', 'qabul', 'yop', 'arxiv', 'qaytar', 'bekor'):
+        if not mid.isdigit() or not order or amal not in ('isbot', 'qabul', 'yop', 'arxiv', 'qaytar', 'bekor',
+                                                                      'ochiq_yop', 'ochiq_bekor'):
             return web.json_response({'error': 'parametr'}, status=400)
         mid = int(mid)
         if amal == 'bekor':   # 5710: eski to'lanmagan buyurtma (masalan naqd + karta ikki marta) — faqat «kutilmoqda»
             j, st = _buyurtma_bekor(mid, order, admin=True)
             return web.json_response(j, status=st)
+        if amal in ('ochiq_yop', 'ochiq_bekor'):   # 4687: saytdagi «✅ Bajarildi» / «❌ Bekor» — botdagi 📦 / ❌ bilan bir xil
+            kod, b = await _ochiq_yop(mid, order, 'yopildi' if amal == 'ochiq_yop' else 'bekor')
+            if kod == 'topilmadi':
+                return web.json_response({'error': 'Topilmadi'}, status=404)
+            if kod != 'ok':
+                return web.json_response({'error': 'bekor' if (b or {}).get('holat') == 'bekor' else 'eski',
+                                          'holat': (b or {}).get('holat')}, status=409)
+            return web.json_response({'ok': True, 'holat': b.get('holat'), 'mijozga': False, 'yetkaz': _yetkaz_javob(b)})
         if amal in ('arxiv', 'qaytar'):   # 4437: ✕ — «Arxiv»ga; HECH QACHON o'chirilmaydi, holat / mijoz / Store'ga tegilmaydi
             j = _buyurtma_arxiv(mid, order, amal == 'arxiv')
             return web.json_response(j, status=200 if j.get('ok') else 404)
