@@ -11905,6 +11905,15 @@ async def handle_update(data):
                 # 4841: brauzerdagi saytda «Telegram orqali kirish» → kod shu akkauntga bog'lanadi, sayt /veb_kirish dan oladi
                 ok = veb_kirish_bogla(deep[7:], user)
                 ru = _chek_tel_til(user) == 'ru'
+                if ok and not _admin_mi(user['id']) and not _mijoz_ol(user['id'])['tels'].get('akkaunt'):
+                    # 4897: raqami yo'q — konkursdagi «Raqamni ulashish» tugmasi; raqam profilga tushadi, sayt o'zi oladi
+                    sayt_kontakt_kut(user['id'], javob=True)
+                    await blok(send_msg, chat_id,
+                               '✅ Вы вошли — поделитесь номером и вернитесь на сайт' if ru else
+                               '✅ Kirdingiz — raqamni ulashib, saytga qayting',
+                               {'keyboard': [[{'text': '📱 Поделиться номером' if ru else '📱 Raqamni ulashish',
+                                               'request_contact': True}]], 'resize_keyboard': True, 'one_time_keyboard': True})
+                    return
                 await blok(send_msg, chat_id, ('✅ Вы вошли — вернитесь на сайт' if ru else '✅ Kirdingiz — saytga qayting') if ok else
                            ('⌛ Ссылка устарела — нажмите «Войти» на сайте ещё раз' if ru else "⌛ Havola eskirgan — saytda «Kirish» ni qayta bosing"))
             elif deep.startswith('chek_') and message.get('chat', {}).get('type') == 'private' and user.get('id'):
@@ -11970,6 +11979,21 @@ async def handle_update(data):
                 await blok(send_msg, chat_id, "ℹ️ Aktiv konkursning tugash vaqti belgilanmagan.")
             else:
                 await blok(send_msg, chat_id, "ℹ️ Hozircha aktiv konkurs yo'q.")
+
+        elif contact and (_sk := sayt_kontakt_ol(user.get('id'))):
+            # 4897: raqam saytdan (requestContact) yoki «kirish_» tugmasidan — konkurs javobi ketmaydi
+            _tel = kontakt_ozi(contact, user.get('id'))
+            if _tel:
+                await blok(_mijoz_tel_qosh, user['id'], _tel, 'konkurs')
+            if _sk['javob']:
+                ru = _chek_tel_til(user) == 'ru'
+                if _tel:
+                    await blok(send_msg, chat_id, '✅ Готово — вернитесь на сайт' if ru else '✅ Tayyor — saytga qayting',
+                               {'remove_keyboard': True})
+                else:   # begona kontakt — o'ziniki kerak, tugma turaveradi
+                    sayt_kontakt_kut(user['id'], javob=True)
+                    await blok(send_msg, chat_id, '📱 Нужен ваш номер — нажмите кнопку ниже' if ru else
+                               "📱 O'z raqamingiz kerak — pastdagi tugmani bosing")
 
         elif contact:
             # E3: bot qayta yonganda `user_states` yo'qoladi. Ilgari mijoz raqam
@@ -12811,6 +12835,138 @@ def check_login_widget(d, max_age=86400):
         return None
 
 
+def kontakt_tekshir(javob, uid, max_age=3600):
+    """4897: Mini App requestContact javobi («contact={…}&auth_date=…&hash=…»). Imzo — initData bilan bir xil usul. To'g'ri,
+    eskirmagan va kontakt AYNAN uid niki bo'lsa — raqam; aks holda ''."""
+    try:
+        got = dict(urllib.parse.parse_qsl(str(javob or '')[:4000], keep_blank_values=True))
+        h = got.pop('hash', '')
+        if not h or not uid:
+            return ''
+        check = '\n'.join(f'{k}={v}' for k, v in sorted(got.items()))
+        for tok in (BOT_TOKEN, ESKI_BOT_TOKEN):
+            if not tok:
+                continue
+            secret = hmac.new(b'WebAppData', tok.encode(), hashlib.sha256).digest()
+            if hmac.compare_digest(hmac.new(secret, check.encode(), hashlib.sha256).hexdigest(), h):
+                break
+        else:
+            return ''
+        if time.time() - int(got.get('auth_date', 0) or 0) > max_age:
+            return ''
+        return kontakt_ozi(json.loads(got.get('contact') or '{}'), uid)
+    except Exception as e:
+        logger.error(f'kontakt_tekshir: {type(e).__name__}')
+        return ''
+
+
+def kontakt_ozi(c, uid):
+    """Kontakt shu odamning o'ziniki bo'lsa — raqami ('+998 90 123 45 67' yoki '+<raqamlar>'); begona kontakt — ''."""
+    if not uid or str((c or {}).get('user_id') or '') != str(uid):
+        return ''
+    return _tel_tg(c.get('phone_number'))
+
+
+def _tel_tg(tel):
+    """Telegram bergan raqam ('998901234567', '+7…') → saqlanadigan ko'rinish; raqam emas — ''."""
+    r = re.sub(r'\D', '', str(tel or ''))
+    if not 9 <= len(r) <= 15:
+        return ''
+    return _tel_uz(r) or '+' + r
+
+
+# 4897: oddiy brauzerda «Log In With Telegram» (OpenID, oauth.telegram.org/js/telegram-login.js) — bitta tasdiqda ism, raqam va
+# yozish ruxsati. Sayt id_token yuboradi; shu yerda tekshiriladi: RS256 imzo (Telegram ochiq kalitlari), iss, aud, exp, nonce.
+# Client Secret kerak emas. nonce ni bot beradi (/tg_login_holat) va BIR MARTA qabul qiladi.
+_OIDC_ISS = 'https://oauth.telegram.org'
+_OIDC_JWKS = {'vaqt': 0, 'kalit': {}}
+_OIDC_NONCE_S = 86400
+_oidc_ishlatilgan = {}
+_oidc_lock = threading.Lock()
+
+
+def _b64u(x):
+    x = str(x)
+    return base64.urlsafe_b64decode(x + '=' * (-len(x) % 4))
+
+
+def oidc_nonce_yasa():
+    asos = f'{int(time.time())}.{os.urandom(12).hex()}'
+    return asos + '.' + hmac.new(_veb_tok_kalit(), b'nonce' + asos.encode(), hashlib.sha256).hexdigest()[:32]
+
+
+def oidc_nonce_ol(nonce):
+    """nonce bizniki, eskirmagan va hali ishlatilmagan — True (shu bilan ishlatilgan bo'ladi)."""
+    m = re.match(r'^(\d{9,11})\.([0-9a-f]{24})\.([0-9a-f]{32})$', str(nonce or ''))
+    if not m or not BOT_TOKEN:
+        return False
+    asos, hozir = f'{m.group(1)}.{m.group(2)}', time.time()
+    if not hmac.compare_digest(hmac.new(_veb_tok_kalit(), b'nonce' + asos.encode(), hashlib.sha256).hexdigest()[:32], m.group(3)):
+        return False
+    if not 0 <= hozir - int(m.group(1)) <= _OIDC_NONCE_S:
+        return False
+    with _oidc_lock:
+        for k in [k for k, v in _oidc_ishlatilgan.items() if hozir - v > _OIDC_NONCE_S]:
+            _oidc_ishlatilgan.pop(k, None)
+        if asos in _oidc_ishlatilgan:
+            return False
+        _oidc_ishlatilgan[asos] = int(m.group(1))
+    return True
+
+
+def _oidc_kalit(kid):
+    """kid bo'yicha RSA ochiq kalit (n, e) yoki None. 1 soat xotirada; notanish kid — daqiqada ko'pi bilan bir marta yangilanadi."""
+    yosh = time.time() - _OIDC_JWKS['vaqt']
+    if yosh > 3600 or (kid not in _OIDC_JWKS['kalit'] and yosh > 60):
+        _OIDC_JWKS['vaqt'] = time.time()
+        r = req.get(_OIDC_ISS + '/.well-known/jwks.json', timeout=8)
+        kalit = {k['kid']: (int.from_bytes(_b64u(k['n']), 'big'), int.from_bytes(_b64u(k['e']), 'big'))
+                 for k in r.json().get('keys', []) if k.get('kty') == 'RSA' and k.get('kid')}
+        if kalit:
+            _OIDC_JWKS['kalit'] = kalit
+    return _OIDC_JWKS['kalit'].get(kid)
+
+
+def _rs256_togri(matn, imzo, n, e):
+    """PKCS#1 v1.5 + SHA-256: to'ldirish to'liq solishtiriladi (qisman tekshiruv — soxta imzoga yo'l)."""
+    k = (n.bit_length() + 7) // 8
+    if k < 256 or len(imzo) != k or int.from_bytes(imzo, 'big') >= n:
+        return False
+    t = bytes.fromhex('3031300d060960864801650304020105000420') + hashlib.sha256(matn).digest()
+    kutilgan = b'\x00\x01' + b'\xff' * (k - len(t) - 3) + b'\x00' + t
+    return hmac.compare_digest(pow(int.from_bytes(imzo, 'big'), e, n).to_bytes(k, 'big'), kutilgan)
+
+
+def check_id_token(tok):
+    """To'g'ri id_token → {'id','ism','username','tel'}; aks holda None. Sababi jurnalga faqat xato turi bo'lib tushadi."""
+    try:
+        bolak = str(tok or '').split('.')
+        if len(bolak) != 3 or len(tok) > 8000 or not BOT_TOKEN:
+            return None
+        bosh, d = json.loads(_b64u(bolak[0])), json.loads(_b64u(bolak[1]))
+        if bosh.get('alg') != 'RS256':
+            return None
+        kalit = _oidc_kalit(str(bosh.get('kid') or ''))
+        if not kalit or not _rs256_togri(f'{bolak[0]}.{bolak[1]}'.encode(), _b64u(bolak[2]), *kalit):
+            return None
+        aud = d.get('aud')
+        aud = [str(x) for x in aud] if isinstance(aud, list) else [str(aud)]
+        hozir = time.time()
+        if d.get('iss') != _OIDC_ISS or BOT_TOKEN.split(':')[0] not in aud:
+            return None
+        if float(d.get('exp') or 0) < hozir or float(d.get('iat') or 0) > hozir + 300:
+            return None
+        if not str(d.get('id') or '').isdigit() or not oidc_nonce_ol(d.get('nonce')):
+            return None
+        ism = d.get('name') or ' '.join(x for x in (d.get('given_name'), d.get('family_name')) if x)
+        return {'id': str(d['id']), 'ism': str(ism or '').strip()[:64],
+                'username': re.sub(r'[^A-Za-z0-9_]', '', str(d.get('preferred_username') or ''))[:40],
+                'tel': '' if d.get('phone_number_verified') is False else _tel_tg(d.get('phone_number'))}
+    except Exception as e:
+        logger.error(f'check_id_token: {type(e).__name__}')
+        return None
+
+
 def _veb_tok_kalit():
     return hmac.new(b'VebTok4429', BOT_TOKEN.encode(), hashlib.sha256).digest()
 
@@ -12849,6 +13005,39 @@ def sorov_user(data):
 def sorov_uid(data):
     u = sorov_user(data)
     return u['id'] if u else None
+
+
+# 4897 (6-band «buyurtma to'silmaydi»): brauzerda Telegram'ga kirmagan, ism va raqamini qo'lda yozgan mijoz. Sayt tasodifiy raqam
+# ('9' + 14 xona) yuboradi — Telegram ID'lari bunday katta emas, shuning uchun hech kimning (admin ham) nomidan bo'lmaydi.
+# Faqat /buyurtma qabul qiladi: profil, vaucher, saqlangan raqam, bron, mijozga xabar — yo'q. Imzo YUBORILGAN-u noto'g'ri bo'lsa — 401.
+_MEHMON_RE = re.compile(r'9[0-9]{14}')
+_MEHMON_SONI = {}         # ip → [vaqt, …]; '' — hammasi birga
+MEHMON_IP_MAX, MEHMON_JAMI_MAX = 10, 40   # 10 daqiqada: bitta tarmoqdan (mobil operatorda bitta IP ko'pchilikniki) · jami
+
+
+def _mehmonmi(uid):
+    return bool(_MEHMON_RE.fullmatch(str(uid or '')))
+
+
+def mehmon_uid(data):
+    data = data or {}
+    m = data.get('mehmon')
+    if data.get('initData') or data.get('vebTok') or not isinstance(m, str) or not _mehmonmi(m):
+        return None
+    return int(m)
+
+
+def _mehmon_limit(ip, hozir):
+    """True — mumkin (va hisobga olindi)."""
+    for k in list(_MEHMON_SONI):
+        _MEHMON_SONI[k] = [t for t in _MEHMON_SONI[k] if hozir - t < 600]
+        if not _MEHMON_SONI[k]:
+            del _MEHMON_SONI[k]
+    if len(_MEHMON_SONI.get('', [])) >= MEHMON_JAMI_MAX or (ip and len(_MEHMON_SONI.get(ip, [])) >= MEHMON_IP_MAX):
+        return False
+    for k in {'', ip}:
+        _MEHMON_SONI.setdefault(k, []).append(hozir)
+    return True
 
 
 def _bron_mijoz_matn(u):
@@ -16366,7 +16555,7 @@ def _buyurtma_zaxira_birlash(j):
             del m['buyurtma'][MIJOZ_BUYURTMA_MAX:]
             _BUYURTMA_KORILGAN[(int(uid), order)] = time.time()
             for x in (z.get('tovar') or []):   # bron — /buyurtma dagi kabi (admin — yuqorida o'tkazib yuborilgan)
-                if isinstance(x, dict) and x.get('num') and not _bron_olish(x['num']):
+                if isinstance(x, dict) and x.get('num') and not _mehmonmi(uid) and not _bron_olish(x['num']):
                     _bron_qoy(str(x['num']), int(uid), order)
             yangi += 1
         if yangi:
@@ -16491,7 +16680,7 @@ async def buyurtma_endpoint(request):
     """Sayt «Sotib olish» → manzil kiritilgach shu yerga yuboradi → admin botda xabar oladi.
 
     Bu yo'l HAMMA mijoz uchun (ADMIN_ID tekshiruvi yo'q). Himoya:
-      1) initData imzosi — so'rov Mini App ichidan kelganini isbotlaydi (imzosiz — 401)
+      1) initData imzosi — so'rov Mini App ichidan kelganini isbotlaydi (imzosiz — 401; 4897: kirmagan mijoz — mehmon_uid)
       2) num faqat raqam; narx/nom e'londan olinadi — mijoz yuborgan narxga ishonilmaydi
       3) maydon uzunligi cheklangan; bitta mijozga 10 daqiqada 5 ta buyurtma
       4) bir xil buyurtma raqami ikkinchi marta xabar yubormaydi
@@ -16500,9 +16689,12 @@ async def buyurtma_endpoint(request):
     """
     try:
         data = await request.json()
-        uid = sorov_uid(data)   # 4429: Mini App — initData; oddiy brauzer — Telegram login 'vebTok'
+        uid = sorov_uid(data) or mehmon_uid(data)   # 4429: Mini App — initData; oddiy brauzer — Telegram login 'vebTok'
         if not uid:
             return web.json_response({'error': 'Imzo notogri'}, status=401)
+        mehmon = _mehmonmi(uid)
+        if mehmon:   # 4897
+            data = {k: v for k, v in data.items() if k not in ('tel_id', 'vaucher')}
         # 3394 / 3490: ADMIN sinov xaridi — imzodan olingan ID bo'yicha (brauzer belgisi emas). Faqat adminga «🧪 SINOV» xabari;
         # «Buyurtmalarim», Sheets, bron, Store / Ombor, mijoz xabari — hech biri yo'q
         sinov = _admin_mi(uid)
@@ -16642,6 +16834,8 @@ async def buyurtma_endpoint(request):
             oxirgilar = [t for t in _BUYURTMA_SONI.get(uid, []) if hozir - t < 600]
             if len(oxirgilar) >= 5:
                 return web.json_response({'error': 'Juda ko\'p'}, status=429)
+            if mehmon and not _mehmon_limit(str(request.headers.get('CF-Connecting-IP') or request.remote or ''), hozir):
+                return web.json_response({'error': 'Juda ko\'p'}, status=429)
             _BUYURTMA_SONI[uid] = oxirgilar + [hozir]
         loop = asyncio.get_event_loop()
         kel, kel_ogoh = ({}, False)
@@ -16685,7 +16879,8 @@ async def buyurtma_endpoint(request):
         for bn in ([] if sinov else [num] + qolgan_nums):   # BUGUN224: savatdagi har tovarga · 3394: sinovda bron yo'q
             b = _bron_olish(bn)
             if not b or b['uid'] == uid:
-                _bron_qoy(bn, uid, order)
+                if not mehmon:   # 4897: kim ekani noma'lum — e'lonni boshqalardan yopmaydi
+                    _bron_qoy(bn, uid, order)
             else:
                 ikkinchi = {'id': uid, 'ism': ism,
                             'username': (sorov_user(data) or {}).get('username', '')}
@@ -17059,7 +17254,7 @@ def _mijoz_tel_qosh(uid, tel, manba):
     """Raqamni profilga yozadi. manba 'konkurs' — akkaunt raqami (Telegram'dan olingan, almashtiriladi);
     manba 'sotib' — akkaunt yo'q bo'lsa akkaunt; bo'lsa va boshqa raqam bo'lsa — yetkazish raqami (yangisi eskisini almashtiradi)."""
     tel = str(tel or '').strip()
-    if len(re.sub(r'\D', '', tel)) < 9:
+    if len(re.sub(r'\D', '', tel)) < 9 or _mehmonmi(uid):   # 4897: mehmonda profil yo'q
         return
     with _MIJOZ_LOCK:
         t = _mijoz_ochiq(uid)['tels']
@@ -18463,6 +18658,51 @@ def veb_kirish_bogla(kod, user):
     return True
 
 
+# 4897: bot'ga keladigan kontakt xabari saytnikimi yoki konkursnikimi. Sayt raqam oynasini ochishdan OLDIN (/kontakt {kut}) yoki
+# «kirish_» tugmasi yuborilganda belgi qo'yiladi; kontakt kelganda bir marta olinadi. 'javob' — bot chatda javob yozadimi.
+SAYT_KONTAKT_S = 600
+_sayt_kontakt = {}
+
+
+def sayt_kontakt_kut(uid, javob=False):
+    hozir = time.time()
+    with _veb_kirish_lock:
+        for k in [k for k, v in _sayt_kontakt.items() if hozir - v['vaqt'] > SAYT_KONTAKT_S]:
+            _sayt_kontakt.pop(k, None)
+        if len(_sayt_kontakt) < 5000:
+            _sayt_kontakt[str(uid)] = {'vaqt': hozir, 'javob': bool(javob)}
+
+
+def sayt_kontakt_ol(uid):
+    with _veb_kirish_lock:
+        v = _sayt_kontakt.pop(str(uid), None)
+    return v if v and time.time() - v['vaqt'] <= SAYT_KONTAKT_S else None
+
+
+async def kontakt_endpoint(request):
+    """4897: Mini App — raqam oynasi. {initData, kut: true} — oyna ochilyapti (kontakt xabari konkursga o'tmaydi);
+    {initData, kontakt: '<requestContact response>'} — imzo to'g'ri va o'ziniki bo'lsa akkaunt raqami saqlanadi → {ok, tels}."""
+    try:
+        data = await request.json()
+        uid = check_init_data(str((data or {}).get('initData') or ''))
+        if not uid:
+            return web.json_response({'error': 'Imzo notogri'}, status=401)
+        if data.get('kut'):
+            sayt_kontakt_kut(uid)
+            return web.json_response({'ok': True})
+        if data.get('bekor'):   # oynani yopdi — keyingi kontakt yana odatdagi (konkurs) yo'lida
+            sayt_kontakt_ol(uid)
+            return web.json_response({'ok': True})
+        tel = kontakt_tekshir(data.get('kontakt'), uid)
+        if not tel:
+            return web.json_response({'ok': False})
+        await blok(_mijoz_tel_qosh, uid, tel, 'konkurs')
+        return web.json_response({'ok': True, 'tels': _mijoz_tels_javob(_mijoz_ol(uid))})
+    except Exception as e:
+        logger.error(f'kontakt_endpoint: {type(e).__name__}')
+        return web.json_response({'ok': False})
+
+
 def veb_kirish_ol(kod):
     kod = str(kod or '').strip().lower()
     if not _VEB_KOD_RE.match(kod):
@@ -18478,7 +18718,9 @@ async def veb_kirish_endpoint(request):
         data = await request.json()
         u = veb_kirish_ol((data or {}).get('kod'))
         # 4429: 'tok' — keyingi buyurtma shu akkauntga bog'lanadi (initData o'rniga)
-        return web.json_response({'ok': True, 'user': u, 'tok': veb_tok_yasa(u['id'], u.get('username'))} if u else {'ok': False})
+        # 4897: 'tel' — akkaunt raqami bormi; yo'q bo'lsa bot tugma bergan, sayt raqamni /mijoz_holat dan ('tok' bilan) kutadi
+        return web.json_response({'ok': True, 'user': u, 'tok': veb_tok_yasa(u['id'], u.get('username')),
+                                  'tel': bool(_mijoz_ol(u['id'])['tels'].get('akkaunt'))} if u else {'ok': False})
     except Exception as e:
         logger.error(f'veb_kirish_endpoint: {type(e).__name__}')
         return web.json_response({'ok': False})
@@ -18499,7 +18741,13 @@ async def tg_login_endpoint(request):
     {ok, user:{id, ism, username}, tok}; aks holda {ok: false}. Admin huquqi bermaydi (sinov — _admin_mi bilan)."""
     try:
         data = await request.json()
-        u = check_login_widget((data or {}).get('tg'))
+        if (data or {}).get('id_token'):   # 4897: OpenID — ism + tasdiqlangan raqam
+            u = await blok(check_id_token, data['id_token'])
+            tel = u.pop('tel') if u else ''
+            if tel:
+                await blok(_mijoz_tel_qosh, u['id'], tel, 'konkurs')
+        else:
+            u = check_login_widget((data or {}).get('tg'))
         if not u:
             return web.json_response({'ok': False})
         return web.json_response({'ok': True, 'user': u, 'tok': veb_tok_yasa(u['id'], u['username'])})
@@ -18531,10 +18779,39 @@ def _tg_login_holat_ol():
     return ok
 
 
+# 4897: OpenID BotFather'da yoqilganmi (bot → Login Widget → Allowed URLs). Kutubxona ochadigan manzilning o'zi so'raladi:
+# yoqilmagan bo'lsa Telegram «origin required» / «… invalid» matnini beradi. 10 daqiqa xotirada — yoqilgach deploy kerak emas.
+_OIDC_HOLAT = {'vaqt': 0, 'ok': False}
+
+
+def _oidc_holat_ol():
+    hozir = time.time()
+    if hozir - _OIDC_HOLAT['vaqt'] < 600:
+        return _OIDC_HOLAT['ok']
+    ok = False
+    try:
+        r = req.get(_OIDC_ISS + '/auth', params={
+            'response_type': 'post_message', 'client_id': BOT_TOKEN.split(':')[0], 'redirect_uri': _TG_LOGIN_ORIGIN + '/',
+            'scope': 'openid profile phone telegram:bot_access', 'nonce': 'holat'}, timeout=8)
+        t = (r.text or '').lower()
+        ok = r.status_code == 200 and len(t) > 100 and 'origin required' not in t and 'domain invalid' not in t
+    except Exception as e:
+        logger.error(f'oidc_holat: {type(e).__name__}')
+    _OIDC_HOLAT.update(vaqt=hozir, ok=ok)
+    return ok
+
+
 async def tg_login_holat_endpoint(request):
     try:
-        ok = await blok(_tg_login_holat_ol) and bool(BOT_TOKEN) and bool(BOT_USERNAME)
-        return web.json_response({'ok': True, 'bot_id': int(BOT_TOKEN.split(':')[0])} if ok else {'ok': False})
+        if not BOT_TOKEN or not BOT_USERNAME:
+            return web.json_response({'ok': False})
+        ok, oidc = await asyncio.gather(blok(_tg_login_holat_ol), blok(_oidc_holat_ol))
+        j = {'ok': bool(ok)}
+        if ok or oidc:
+            j['bot_id'] = int(BOT_TOKEN.split(':')[0])
+        if oidc:
+            j.update(oidc=True, nonce=oidc_nonce_yasa())
+        return web.json_response(j)
     except Exception as e:
         logger.error(f'tg_login_holat_endpoint: {type(e).__name__}')
         return web.json_response({'ok': False})
@@ -19013,6 +19290,7 @@ async def main():
     app.router.add_post('/admin_buyurtma', admin_buyurtma_endpoint)   # 3288: admin — isbot · qabul · yopish
     app.router.add_post('/admin_tikla', admin_tikla_endpoint)         # 5713: yo'qolgan buyurtma — jim qayta yozish
     app.router.add_post('/admin_buyurtma_tahrir', admin_buyurtma_tahrir_endpoint)   # 3306: admin — tarkib / dona / narx
+    app.router.add_post('/kontakt', kontakt_endpoint)   # 4897
     app.router.add_post('/veb_kirish', veb_kirish_endpoint)       # 4841: brauzerda Telegram orqali kirish
     app.router.add_post('/tg_login', tg_login_endpoint)           # 4429: brauzerda Telegram Login Widget (imzo → tok)
     app.router.add_post('/veb_admin', veb_admin_endpoint)           # 4436: brauzerda kirgan Owner — admin
