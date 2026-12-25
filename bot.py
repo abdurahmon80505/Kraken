@@ -11722,6 +11722,8 @@ async def handle_update(data):
             if cq_data.startswith('bh:') and cq_adm:
                 asyncio.create_task((buyurtma_yolda_soroq if cq_data.startswith('bh:yolda:') else buyurtma_holat_tugma)(
                     cq_chat, cq.get('message', {}).get('message_id'), cq_data, cq.get('message') or {}))
+            if cq_data.startswith('bht:') and cq_adm:   # 4895: «Mijoz to'ladimi?»
+                asyncio.create_task(qarz_tugma(cq_chat, cq.get('message', {}).get('message_id'), cq_data, cq.get('message') or {}))
             if cq_data.startswith('bhy:') and cq_adm:
                 asyncio.create_task(buyurtma_yolda_tugma(cq_chat, cq.get('message', {}).get('message_id'), cq_data,
                                                          cq.get('message') or {}))
@@ -11896,6 +11898,8 @@ async def handle_update(data):
             if message.get('chat', {}).get('type') == 'private':
                 asyncio.create_task(mijoz_bot_qayd(user, 'yangi', manba='' if deep.startswith('chek_') else
                                                    'kirish' if deep.startswith('kirish_') else deep))
+                if user.get('id'):
+                    _fonda(_yetmagan_yubor, user['id'])   # 4895: endi yozsa bo'ladi — yetmagan xabar
             if deep.startswith('kirish_') and message.get('chat', {}).get('type') == 'private' and user.get('id'):
                 # 4841: brauzerdagi saytda «Telegram orqali kirish» → kod shu akkauntga bog'lanadi, sayt /veb_kirish dan oladi
                 ok = veb_kirish_bogla(deep[7:], user)
@@ -12975,10 +12979,10 @@ def _buyurtma_uy(joy):
 
 def _buyurtma_joy_tugma(joy):
     """3633: manzil tugmalari (Owner 2026-11-16: «mijozning adresini beradigan joy yo'q … Yandex mapni ochish chiqsin»).
-    Yandex Go — «🗺 Yandex xaritada ochish» (havola emas, tugma) + «📋 Havolani nusxalash»; EMU / BTS — «📋 Filialni nusxalash»
-    (copy_text — bir bosishda nusxa). Yo'q bo'lsa — [] ."""
+    Yandex Go — «🗺 Yandex Maps» · «🚕 Yandex Go»; EMU / BTS — «📋 Filialni nusxalash» (copy_text — bir bosishda nusxa). Yo'q bo'lsa — [].
+    4895 (Owner): «Havolani nusxalash» olib tashlandi; «Mijoz joyi» Yandex Go'da yo'q — manzilning o'zi mijoz joyi."""
     joy = joy or {}
-    u = _buyurtma_uy(joy)
+    u = None if joy.get('tur') == 'yandex' else _buyurtma_uy(joy)
     return _buyurtma_joy_tugma0(joy) + ([[{'text': '🏠 Mijoz joyi', 'url': u[0]}]] if u else [])
 
 
@@ -12986,8 +12990,7 @@ def _buyurtma_joy_tugma0(joy):
     tur = joy.get('tur')
     if tur == 'yandex':
         h = _yandex_havola(joy)
-        return [[{'text': '🗺 Yandex Maps', 'url': h}, {'text': '🚕 Yandex Go', 'url': _yandex_go_havola(joy)}],   # 3851
-                [{'text': '📋 Havolani nusxalash', 'copy_text': {'text': h}}]] if h else []
+        return [[{'text': '🗺 Yandex Maps', 'url': h}, {'text': '🚕 Yandex Go', 'url': _yandex_go_havola(joy)}]] if h else []   # 3851
     if tur in ('emu', 'bts'):
         m = str(joy.get('manzil') or '').strip()[:256]
         return [[{'text': f'📋 {_BUYURTMA_TUR[tur][1]} filialini nusxalash', 'copy_text': {'text': m}}]] if m else []
@@ -13000,7 +13003,7 @@ def _buyurtma_joy_matn(joy):
     joy = {'tur', 'lat', 'lon', 'manzil'}; turi yo'q (eski sayt) — erkin matn manzil.
     Havola yo'q (Yandex Go'da sayt kalitsiz ishlagan) — «joy belgilanmagan»: mijozdan telefon orqali so'raladi."""
     u = _buyurtma_uy(joy)
-    if not u:
+    if not u or (joy or {}).get('tur') == 'yandex':   # 4895: Yandex Go'da «Mijoz joyi» qatori ortiqcha
         return _buyurtma_joy_matn0(joy)
     km = _dokon_km((joy or {}).get('uy'))   # 4868: «±400 m» — masofa emas, aniqlik; masofa — do'kondan km
     return (_buyurtma_joy_matn0(joy) + f'\n🏠 <a href="{u[0]}">Mijoz joyi</a>' + (f' · {km} km' if km is not None else '')
@@ -13496,6 +13499,32 @@ def _tasdiqlangan(b):
     return h in (('yetkazildi', 'yopildi') if _naqdmi(b) else _HOLAT_TASDIQ)
 
 
+# ══ 4895: «Olganda to'laydi» — karta buyurtmasi to'lovsiz yo'lga chiqdi ══
+# Belgi yozuvning `yetkaz` lug'atida (Sheets'ga JSON bo'lib boradi, bot qayta yonsa ham qoladi): olg — olganda to'laydi · tol_ts — to'lov
+# keldi · tol_sor — «to'ladimi?» so'ralgan · tol_yoq — «Hali yo'q» · qe — oxirgi eslatma kuni. Holat zanjiri o'zgarmaydi: to'lov yo'lda
+# yoki yetkazilgandan keyin kelsa holat orqaga qaytmaydi, faqat tol_ts yoziladi — Store'dagi sotuv ikki marta yozilmaydi.
+def _olgandami(b):
+    b = b or {}
+    return bool((b.get('yetkaz') or {}).get('olg')) and not _naqdmi(b) and not b.get('sovga')
+
+
+def _qarzmi(b):
+    """Jo'natilgan, puli hali kelmagan."""
+    return _olgandami(b) and not b['yetkaz'].get('tol_ts') and b.get('holat') in ('yolda', 'yetkazildi', 'yopildi')
+
+
+def _tolov_kut(b):
+    """To'lov (chek) qabul qilinadigan buyurtma."""
+    return bool(b) and (b.get('holat') == 'kutilmoqda' or _qarzmi(b))
+
+
+def _olg_belgi(b, y, eski, yangi):
+    """To'lov kutilayotgan karta buyurtmasi to'g'ridan yo'lga chiqsa (topshirilsa) — y ga belgi. Yopish — qarz emas: admin eski
+    buyurtmani shunday yig'ishtiradi."""
+    if eski == 'kutilmoqda' and yangi in ('yolda', 'yetkazildi') and not _naqdmi(b) and not b.get('sovga'):
+        y['olg'] = 1
+
+
 def _holat_tugma(b, h):
     """Admin tugmasi matni: (emoji, nom). Olib ketishda — «Tayyor», «Topshirildi»; naqdda topshirish — «· 💵 naqd olindi»."""
     e, nom = _HOLAT_ADMIN[h]
@@ -13547,12 +13576,27 @@ def _buyurtma_holat_matn(text, entities, holat, ts, b=None):
     bosh, dum = text[:m.start()], text[m.start() + 2:]
     v = _BUYURTMA_VAQT_RE.search(dum)
     eski = dum.split('\n', 1)[0]
-    e, nom = _holat_qator_nom(b, holat)   # 3420: olib ketish / naqd
-    if eski.split(' → ')[-1].startswith(f'{e} {nom}'):
+    qarz = _qarzmi(b)
+    if holat == 'yopildi' and qarz:   # 4895: puli kelmagan buyurtma «Yakunlandi» emas
+        holat = 'yetkazildi'
+    kut = ", to'lov kutilyapti"
+    zanjir = [] if eski.startswith('⏳') else [x.replace(kut, '') for x in eski.split(' → ')]
+    joriy = '{} {}'.format(*_holat_qator_nom(b, holat))   # 3420: olib ketish / naqd
+    if not any(x.startswith(joriy) for x in zanjir):
+        zanjir.append(f"{joriy} · {_kk_vaqt(ts)[-5:]}")
+    tol = ((b or {}).get('yetkaz') or {}).get('tol_ts') if _olgandami(b) else None
+    if tol and not any(x.startswith("✅ To'landi") for x in zanjir):
+        oldin = tol <= float((b or {}).get('holat_ts') or 0)
+        zanjir.insert(len(zanjir) - 1 if oldin else len(zanjir), f"✅ To'landi · {_kk_vaqt(tol)[-5:]}")
+    if qarz and holat == 'yetkazildi':
+        zanjir = [x.replace(joriy, joriy + kut, 1) if x.startswith(joriy) else x for x in zanjir]
+    qator = ' → '.join(zanjir)
+    if qator == eski and qarz == ("💵 To'lov: olganda" in dum):
         return None
-    zanjir = '' if eski.startswith('⏳') else eski + ' → '
-    qator = f"{zanjir}{e} {nom} · {_kk_vaqt(ts)[-5:]}"
-    yangi = bosh + '\n\n' + qator + (f"\n🕒 Buyurtma: {v.group(1)}" if v else '')
+    yangi = bosh + '\n\n' + qator + ("\n💵 To'lov: olganda" if qarz else '') + (f"\n🕒 Buyurtma: {v.group(1)}" if v else '')
+    e, qolgan = zanjir[-1].split(' ', 1)
+    nom = qolgan.rsplit(' · ', 1)[0]
+    oldi = ''.join(x + ' → ' for x in zanjir[:-1])
     chek = _u16(bosh)
     ents = []
     for x in (entities or []):
@@ -13562,7 +13606,7 @@ def _buyurtma_holat_matn(text, entities, holat, ts, b=None):
         y = dict(x)
         y['length'] = min(ln, chek - o)
         ents.append(y)
-    ents.append({'type': 'bold', 'offset': _u16(bosh + '\n\n' + zanjir + e + ' '), 'length': _u16(nom)})
+    ents.append({'type': 'bold', 'offset': _u16(bosh + '\n\n' + oldi + e + ' '), 'length': _u16(nom)})
     return yangi, ents
 
 
@@ -13621,49 +13665,44 @@ async def _admin_xb_tahrir(chat_id, message_id, caption, yangi_m, klava, uid, or
 
 
 def _buyurtma_klava(uid, order, holat, bron_nums, b=None):
-    """Adminga boradigan buyurtma xabarining tugmalari: KEYINGI bosqich · bronni bekor qilish · manzil · Mijozga yozish (3641).
-    3301: faqat keyingi bosqich tugmasi (bajarilgani — xabar matnidagi holat qatorida, BUGUN295). NEGA: Owner 2026-10-31 — «hamma tugma
-    birdan turibdi, bosilgani ham bilinishi qiyin». Hozirgi qoida saqlangan: to'lovni kutmay ham jo'natish mumkin — «kutilmoqda» da
-    ikkinchi tugma. Bosilgan bosqich orqaga qaytmaydi (_buyurtma_holat_qoy).
-    3304: «🔓 Bronni bekor qilish» — FAQAT «⏳ To'lov kutilmoqda» da. NEGA: Owner 2026-10-31 — «to'lov keldidan keyin chiqmasin»:
-    to'langan (yoki to'lovni kutmay jo'natilgan) buyurtmada bron ochilsa, e'lon yana hammaga sotuvga chiqib qoladi."""
-    # 3641: tartib doim bir xil — KEYINGI qadam(lar) tepada → (kutilmoqda) bron → manzil → «Mijozga yozish» ENG PASTDA.
-    # NEGA: Owner 2026-11-16 — «adminga bosadigan tugmalarni normalniy ketma-ketlikda qilgin, vapshe kasha hammasi».
-    # Sovg'a (0$) — «To'lov keldi» / «To'lovni kutmay» yo'q: tasdiqlanmagan sovg'ada (e'lon yopiq / dona ko'p) — «✅ Sovg'a — tasdiqlash».
-    sovga = bool((b or {}).get('sovga'))
+    """Adminga boradigan buyurtma xabarining tugmalari. Tartib doim bir xil (4895, Owner): keyingi qadam(lar) → manzil → raqam nusxasi →
+    «Mijozga yozish» → «Buyurtmani bekor qilish» eng pastda. 3301: bajarilgan qadam tugma emas — xabar matnidagi holat qatorida.
+    Bekor qilish — faqat to'lov kutilayotganda (3304): keyin bron ochilsa e'lon yana hammaga sotuvga chiqib qoladi."""
+    b = b or {}
+    qarz = _qarzmi(dict(b, holat=holat))
+
+    def t(h, matn=None):
+        return {'text': matn or '{} {}'.format(*_holat_tugma(b, h)), 'callback_data': f'bh:{h}:{uid}:{order}'}
     qator = []
-    if holat in ('yetkazildi', 'yopildi'):
-        # 3420: buyurtma YAKUNLANGAN — «Yopish» majburiy qadam emas (Owner 2026-11-10: «zakaz oxiriga yetmagandek, bosish shartdek
-        # turibdi»). Baho — ixtiyoriy; xohlasa «Baho so'ramay yopish» (bot 3 kundan keyin baho so'ramaydi).
-        # 4876.10: «✅ Yakunlandi — baho ixtiyoriy» belgi-tugmasi olib tashlandi — bosilsa ham yo'qolmasdi (Owner 2026-12-17, rasm 25148);
-        # yakunlangani xabar matnidagi holat qatorida («🤝 Topshirildi»).
-        if holat == 'yetkazildi':
-            qator.append([{'text': f"{_HOLAT_ADMIN['yopildi'][0]} {_HOLAT_ADMIN['yopildi'][1]}",
-                           'callback_data': f'bh:yopildi:{uid}:{order}'}])
-    elif holat in _HOLAT_TARTIB:
-        i = _HOLAT_TARTIB.index(holat)
-        keyingi = _HOLAT_TARTIB[i + 1:i + 2]
-        if holat == 'kutilmoqda' and _naqdmi(b):   # 3420: naqd — to'lov topshirishda; «To'lov keldi» bosqichi yo'q
-            keyingi = ('yolda',)
-        if holat == 'kutilmoqda' and sovga:   # 3641
-            qator.append([{'text': "✅ Sovg'a — tasdiqlash", 'callback_data': f'bh:tolandi:{uid}:{order}'}])
-            keyingi = ()
-        qator += [[{'text': '{} {}'.format(*_holat_tugma(b, h)), 'callback_data': f'bh:{h}:{uid}:{order}'}] for h in keyingi]
-        if holat == 'yolda' and not _ozimmi(b):   # 3761: yo'lga chiqqandan keyin ham chek / taksi havolasi (eskisi almashadi)
-            qator.append([{'text': '🧾 Chek / havola yuborish', 'callback_data': f'bh:yolda:{uid}:{order}'}])
-        if holat == 'kutilmoqda' and not _naqdmi(b) and not sovga:
-            qator.append([{'text': "⏭ To'lovni kutmay — " + ('Tayyor' if _ozimmi(b) else "Yo'lda"),
-                           'callback_data': f'bh:yolda:{uid}:{order}'}])
+    if holat == 'kutilmoqda':
+        if _naqdmi(b):   # 3420: to'lov topshirishda; «To'lov keldi» bosqichi yo'q
+            qator.append([t('yolda')])
+        elif b.get('sovga'):   # 3641: tasdiqlanmagan sovg'a (e'lon yopiq / dona ko'p)
+            qator.append([t('tolandi', "✅ Sovg'a — tasdiqlash")])
+        else:
+            qator.append([t('yolda', '🏪 Tayyor' if _ozimmi(b) else "Olganda to'laydi"), t('tolandi')])
+    elif holat == 'tolandi':
+        qator.append([t('yolda')])
+    elif holat == 'yolda':
+        qator.append([t('yetkazildi')] + ([t('tolandi')] if qarz else []))
+        if not _ozimmi(b):   # 3761: yo'lga chiqqandan keyin ham chek / taksi havolasi (eskisi almashadi)
+            qator.append([t('yolda', '🧾 Chek / havola yuborish')])
+    elif holat in ('yetkazildi', 'yopildi'):
+        if qarz:
+            qator.append([t('tolandi')])
+        elif holat == 'yetkazildi':   # 3420: yakunlangan, baho ixtiyoriy — xohlasa so'ramay yopadi
+            qator.append([t('yopildi')])
     else:   # bekor — tugma emas, holat
         qator.append([{'text': '📍 ' + _HOLAT_ADMIN_NOM.get(holat, holat), 'callback_data': 'bh:-'}])
-    if holat == 'kutilmoqda':   # 4868 (Owner): tovar-tovar «Bronni bekor qilish» o'rniga — bitta, tasdiq bilan (bkb:)
-        qator.append(_bb_tugma(uid, order))
     if holat in ('kutilmoqda', 'tolandi', 'yolda'):   # 3633: manzil tugmalari — yetkazilguncha
-        qator += _buyurtma_joy_tugma((b or {}).get('joy'))
-        tel = str((b or {}).get('tel') or '').strip()[:40]
+        qator += _buyurtma_joy_tugma(b.get('joy'))
+    if holat in ('kutilmoqda', 'tolandi', 'yolda') or qarz:
+        tel = str(b.get('tel') or '').strip()[:40]
         if tel:   # 3851 (Owner: «raqam hama joyda bolsin»): matndagi raqam — bosilsa qo'ng'iroq, tugma — bir bosishda nusxa
             qator.append([{'text': f'📋 {tel} — nusxalash', 'copy_text': {'text': tel}}])
     qator.append([{'text': 'Mijozga yozish', 'url': f'tg://user?id={uid}'}])
+    if holat == 'kutilmoqda':   # 4868 (Owner): bitta, tasdiq bilan (bkb:)
+        qator.append(_bb_tugma(uid, order))
     return {'inline_keyboard': qator}
 
 
@@ -13676,8 +13715,17 @@ def _buyurtma_holat_qoy(uid, order, yangi):
         if b.get('holat') == 'bekor':
             return 'bekor', dict(b)
         eski = b.get('holat') if b.get('holat') in _HOLAT_TARTIB else 'kutilmoqda'
+        if yangi == 'tolandi' and _qarzmi(b):   # 4895: pul yo'lda / yetkazilgandan keyin keldi — holat joyida qoladi
+            b['yetkaz'] = dict(b['yetkaz'], tol_ts=time.time())
+            _mijoz_saqlash()
+            _mijoz_sync_belgila('b', uid, order)
+            return 'ok', dict(b)
         if _HOLAT_TARTIB.index(yangi) <= _HOLAT_TARTIB.index(eski):
             return 'eski', dict(b)
+        y = dict(b.get('yetkaz') or {})
+        _olg_belgi(b, y, eski, yangi)
+        if y:
+            b['yetkaz'] = y
         if yangi == 'tolandi' and b.get('jonatildi'):   # 3312: tovar allaqachon yo'lda — «Yo'lda» qayta so'ralmaydi
             yangi = 'yolda'
         b['holat'] = yangi
@@ -13742,6 +13790,89 @@ def _yuborilgan_yoz(b, holat, turi, natija, javob=None):
         logger.error(f'yuborilgan_yoz: {type(e).__name__}')
 
 
+# ══ 4895: bot mijozga yoza oladimi ══  yetkaz.yoz = {'h': yetmagan oxirgi xabar holati, 's': sabab, 't': vaqt}. Yetgan zahoti o'chadi.
+YETMAGAN_KUN = 14
+
+
+def _yozuv_belgi(uid, b, h, natija, j=None):
+    """Mijozga har urinishdan keyin. Sabab — Telegram javobidan: 'blok' (botni to'xtatgan) · 'yoq' (botni ochmagan) · '' (noma'lum)."""
+    if natija not in ('yuborildi', 'bloklagan') or not (b or {}).get('order'):
+        return
+    d = str((j or {}).get('description') or '').lower()
+    sabab = 'blok' if 'blocked' in d else 'yoq' if 'initiate' in d or 'chat not found' in d else ''
+    with _MIJOZ_LOCK:
+        x = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == b['order']), None)
+        if not x or (natija == 'yuborildi' and not (x.get('yetkaz') or {}).get('yoz')):
+            return
+        y = dict(x.get('yetkaz') or {})
+        y.pop('yoz', None)
+        if natija == 'bloklagan':
+            y['yoz'] = {'h': h, 's': sabab, 't': time.time()}
+        x['yetkaz'] = y
+        _mijoz_saqlash()
+        _mijoz_sync_belgila('b', uid, b['order'])
+
+
+def _yozolmadi_ogoh(chat_id, uid, order, natija, reply_id=None):
+    """Owner'ga — har buyurtmaga bir marta, bitta qator + ishlaydigan yo'l: username bo'lsa chati, bo'lmasa raqam nusxasi."""
+    blok_ = natija == 'bloklagan'
+    kalit = 'yoz_ogoh' if blok_ else 'yoz_xato'
+    with _MIJOZ_LOCK:
+        x = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == order), None)
+        if x:
+            y = dict(x.get('yetkaz') or {})
+            if y.get(kalit):
+                return
+            y[kalit] = 1
+            x['yetkaz'] = y
+            _mijoz_saqlash()
+            _mijoz_sync_belgila('b', uid, order)
+        b = dict(x or {})
+    sabab = {'yoq': "botni ochmagan", 'blok': "botni to'xtatgan"}.get(((b.get('yetkaz') or {}).get('yoz') or {}).get('s'))
+    matn = (f"⚠️ №{order} — bot mijozga yozolmaydi" + (f": {sabab}" if sabab else '')) if blok_ else \
+        f"⚠️ №{order} — mijozga xabar bormadi"
+    nik, tel = str(b.get('nik') or '').lstrip('@'), str(b.get('tel') or '').strip()[:40]
+    tugma = ({'text': 'Mijozga yozish', 'url': f'https://t.me/{nik}'} if re.fullmatch(r'[A-Za-z0-9_]{4,32}', nik) else
+             {'text': f'📋 {tel} — nusxalash', 'copy_text': {'text': tel}} if tel else
+             {'text': 'Mijozga yozish', 'url': f'tg://user?id={uid}'})
+    _kk_tg('sendMessage', {'chat_id': int(chat_id), 'text': matn, 'reply_markup': {'inline_keyboard': [[tugma]]},
+                           **({'reply_parameters': {'message_id': reply_id, 'allow_sending_without_reply': True}}
+                              if reply_id else {})}, urinish=2)
+
+
+def _yetmagan_yubor(uid):
+    """Mijoz ruxsat berdi (/start yoki saytdagi oyna) — har buyurtmaning yetmagan OXIRGI xabari o'zi boradi. Belgi yuborishdan oldin
+    olinadi (ikki marta ketmasin), yana yetmasa — qaytadi. Eskirgani (holat undan o'tib ketgan) yuborilmaydi."""
+    ish, hozir = [], time.time()
+    with _MIJOZ_LOCK:
+        for x in (_MIJOZ.get(str(uid)) or {}).get('buyurtma') or []:
+            z = (x.get('yetkaz') or {}).get('yoz')
+            if not isinstance(z, dict):
+                continue
+            x['yetkaz'] = {k: v for k, v in x['yetkaz'].items() if k != 'yoz'}
+            _mijoz_sync_belgila('b', uid, x.get('order'))
+            h, joriy = z.get('h'), x.get('holat')
+            eskirgan = (joriy == 'bekor' or hozir - float(z.get('t') or 0) > YETMAGAN_KUN * 86400 or
+                        (h == 'buyurtma' and joriy != 'kutilmoqda') or (h == 'yolda' and joriy != 'yolda'))
+            if not eskirgan:
+                ish.append((h, dict(x)))
+        if ish:
+            _mijoz_saqlash()
+    for h, b in ish:
+        try:
+            i = (b.get('yetkaz') or {}).get('isbot') or {}
+            if h == 'sovga':
+                _chek_yubor(uid, _chek_sovga_matn(b), None, b, h)
+            elif h == 'buyurtma':
+                _chek_yubor(uid, _chek_buyurtma_matn(b), _chek_buyurtma_klava(b), b, h)
+            elif h == 'yolda' and i.get('fid') and i.get('tur') == 'rasm':
+                _isbot_rasm_yubor(uid, b, i['fid'], i.get('url') or '')
+            elif h in _HOLAT_MIJOZ:
+                _buyurtma_mijozga_nusxa(uid, b, h, (i.get('url') or '') if h == 'yolda' else '')
+        except Exception as e:
+            logger.error(f"yetmagan_yubor: №{b.get('order')} — {type(e).__name__}")
+
+
 def _havola_almashmi(b):
     """3851: buyurtma allaqachon yo'lda va oldin taksi havolasi yuborilgan — yangi havola «🔁 taksi almashdi» bo'lib ketadi."""
     b = b or {}
@@ -13800,20 +13931,17 @@ def _buyurtma_mijozga_nusxa(uid, b, yangi, havola='', almash=False):
         natija, j = _kk_tg('sendMessage', {'chat_id': uid, 'text': matn, 'parse_mode': 'HTML',
                                            **({'reply_markup': klava} if klava else {})}, urinish=2)
     _yuborilgan_yoz(b, yangi, turi, natija, j)
+    _yozuv_belgi(uid, b, yangi, natija, j)
     return natija, _nusxa_ol(natija, j)
 
 
-def _mijozga_ketgan_adminga(chat_id, order, natija, nusxa, reply_id=None):
-    """4266: Owner'ga — mijozga ketgan xabarning AYNAN nusxasi (rasm / izoh / tugmalar), yoki ochiq «❌ bormadi» + sabab."""
+def _mijozga_ketgan_adminga(chat_id, uid, order, natija, nusxa, reply_id=None):
+    """4266: Owner'ga — mijozga ketgan xabarning AYNAN nusxasi (rasm / izoh / tugmalar), yoki 4895: ⚠️ yozolmadi."""
     o = html_escape(order)
     rp = {'reply_parameters': {'message_id': reply_id, 'allow_sending_without_reply': True}} if reply_id else {}
     r = nusxa or {}
     if natija != 'yuborildi' or not r.get('message_id'):
-        sabab = {'bloklagan': "mijoz botni to'xtatgan", 'noaniq': "tarmoq uzildi — ketgan-ketmagani noaniq"}.get(
-            natija, html_escape(str(r.get('_sabab') or natija or 'xato'))[:120])
-        _kk_tg('sendMessage', {'chat_id': int(chat_id), 'parse_mode': 'HTML', **rp, 'text':
-               f"❌ №{o} — mijozga xabar bormadi: <b>{sabab}</b>.\nHolat saqlandi — «Mijozga yozish» orqali o'zingiz yuboring."},
-               urinish=2)
+        _yozolmadi_ogoh(chat_id, uid, order, natija, reply_id)
         return
     _kk_tg('sendMessage', {'chat_id': int(chat_id), 'parse_mode': 'HTML', **rp,
                            'text': f"✅ №{o} — mijozga yetdi. U ko'rgan xabar 👇"}, urinish=2)
@@ -13961,31 +14089,11 @@ async def _admin_xb_holat(uid, order, b):
         logger.error(f'admin_xb_holat: №{order} — {type(e).__name__}')
 
 
-# 5548 (Owner 2026-12-07, №S8W7KZ): To'landi → Tayyor → Topshirildi — 3 bosish, mijozga 3 marta yetmadi → «xabar bormadi» ×3.
-# Endi shu buyurtma bo'yicha ogohlantirish bir marta (MIJOZ_XATO_TAKROR_S ichida takrorlanmaydi; holat baribir saqlanadi).
-MIJOZ_XATO_TAKROR_S = int(os.environ.get('MIJOZ_XATO_TAKROR_S', '21600') or 21600)
-_MIJOZ_XATO_OGOH = {}
-_MIJOZ_XATO_L = threading.Lock()
-
-
-def _mijoz_xato_birinchimi(order):
-    """True — shu buyurtma uchun «mijozga xabar bormadi» hali aytilmagan (yoki MIJOZ_XATO_TAKROR_S o'tgan)."""
-    t = time.time()
-    with _MIJOZ_XATO_L:
-        for k in [k for k, v in _MIJOZ_XATO_OGOH.items() if t - v > MIJOZ_XATO_TAKROR_S]:
-            _MIJOZ_XATO_OGOH.pop(k, None)
-        if str(order) in _MIJOZ_XATO_OGOH:
-            return False
-        _MIJOZ_XATO_OGOH[str(order)] = t
-        return True
-
-
 async def _buyurtma_holat_yakun(chat_id, uid, order, b, kod, natija):
     """Holat surilgach: mijozga yetmagan bo'lsa ⚠️ adminga; BUGUN275: tasdiqlangan (to'langan / yo'lda / yetkazilgan) buyurtma → Store'ga
     sotuv yozuvi, e'lonlar «sotildi». 'eski' ham — bir xil tugma qayta bosilsa Store'ga yozish qayta uriniladi (Store takror yozmaydi)."""
-    if kod == 'ok' and natija != 'yuborildi' and _mijoz_xato_birinchimi(order):
-        await blok(send_msg, chat_id, f"⚠️ №{html_escape(order)}: holat saqlandi, lekin mijozga xabar bormadi "
-                                      f"(botni to'xtatgan bo'lishi mumkin). «Mijozga yozish» orqali o'zingiz yozing.")
+    if kod == 'ok' and natija != 'yuborildi':   # 5548: har buyurtmaga bir marta
+        await blok(_yozolmadi_ogoh, chat_id, uid, order, natija)
     if kod in ('ok', 'eski') and b and _tasdiqlangan(b):
         if not await blok(_sotuv_sheet_yoz, uid, b):
             await blok(send_msg, chat_id, f"⚠️ №{html_escape(order)}: Store'ga sotuv yozuvi tushmadi — "
@@ -14015,8 +14123,105 @@ async def buyurtma_holat_tugma(chat_id, message_id, cq_data, xabar=None):
         elif kod == 'ok':
             natija = await blok(_buyurtma_mijozga, uid, b, yangi)
         await _buyurtma_holat_yakun(chat_id, uid, order, b, kod, natija)
+        if kod == 'ok':
+            await blok(_qarz_soroq, uid, order)
     except Exception as e:
         logger.error(f'buyurtma_holat_tugma: {e}')
+
+
+# ══ 4895: «Mijoz to'ladimi?» — olganda to'laydigan buyurtma yetkazilganda ══
+def _qarz_soroq(uid, order):
+    """Yetkazilgan, puli kelmagan buyurtma — Owner'ga bitta savol (tol_sor — takrorlanmaydi)."""
+    with _MIJOZ_LOCK:
+        x = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == order), None)
+        if not x or not _qarzmi(x) or x.get('holat') == 'yolda' or x['yetkaz'].get('tol_sor'):
+            return
+        x['yetkaz'] = dict(x['yetkaz'], tol_sor=time.time())
+        _mijoz_saqlash()
+        _mijoz_sync_belgila('b', uid, order)
+    natija, _ = _kk_tg('sendMessage', {'chat_id': ADMIN_ID, 'text': f"💰 №{order} — mijoz to'ladimi?", 'reply_markup': {
+        'inline_keyboard': [[{'text': "Hali yo'q", 'callback_data': f'bht:yoq:{uid}:{order}'},
+                             {'text': "✅ To'ladi", 'callback_data': f'bht:ha:{uid}:{order}'}]]}}, urinish=3)
+    if natija not in ('yuborildi', 'noaniq'):
+        _qarz_belgi(uid, order, tol_sor=None)
+
+
+def _qarz_belgi(uid, order, **maydon):
+    with _MIJOZ_LOCK:
+        x = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == order), None)
+        if x:
+            x['yetkaz'] = dict(x.get('yetkaz') or {}, **maydon)
+            _mijoz_saqlash()
+            _mijoz_sync_belgila('b', uid, order)
+
+
+async def qarz_tugma(chat_id, message_id, cq_data, xabar=None):
+    """bht:ha|yoq|kun:<uid>:<order>. kun — kunlik eslatmadagi tugma: faqat o'zi ketadi, qolgan buyurtmalar turadi."""
+    try:
+        p = cq_data.split(':')
+        if len(p) != 4 or p[1] not in ('ha', 'yoq', 'kun') or not p[2].isdigit() or not re.fullmatch(r'[A-Z0-9]{4,12}', p[3]):
+            return
+        amal, uid, order = p[1], int(p[2]), p[3]
+        tahrir = {'chat_id': int(chat_id), 'message_id': message_id}
+        if amal == 'yoq':
+            b = await blok(_yolda_buyurtma, uid, order)
+            if _qarzmi(b):
+                await blok(_qarz_belgi, uid, order, tol_yoq=time.time())
+                await blok(_kk_tg, 'editMessageText', dict(tahrir, text=f"⏳ №{order} — yetkazildi, to'lov kutilyapti", reply_markup={
+                    'inline_keyboard': [[{'text': "✅ To'lov keldi", 'callback_data': f'bht:ha:{uid}:{order}'}]]}), urinish=2)
+                return
+            kod = 'eski' if b and b.get('holat') != 'bekor' else 'topilmadi'
+        else:
+            kod, b = await blok(_buyurtma_holat_qoy, uid, order, 'tolandi')
+        if kod not in ('ok', 'eski'):
+            await _yolda_soroq_yop(chat_id, message_id, f"ℹ️ №{order} — holat o'zgarmadi.")
+            return
+        qolgan = [q for q in (((xabar or {}).get('reply_markup') or {}).get('inline_keyboard') or [])
+                  if not any(t.get('callback_data') == cq_data for t in q)] if amal == 'kun' else []
+        if qolgan:
+            await blok(_kk_tg, 'editMessageReplyMarkup', dict(tahrir, reply_markup={'inline_keyboard': qolgan}), urinish=2)
+        else:
+            await _yolda_soroq_yop(chat_id, message_id, f"✅ №{order} — to'landi")
+        if kod == 'ok':
+            await _admin_xb_holat(uid, order, b)
+            natija = await blok(_buyurtma_mijozga, uid, b, 'tolandi')
+            await _buyurtma_holat_yakun(chat_id, uid, order, b, kod, natija)
+    except Exception as e:
+        logger.error(f'qarz_tugma: {type(e).__name__}')
+
+
+QARZ_ESLATMA_SOAT = (10, 20)   # Toshkent: shu oraliqda, kuniga bir marta
+
+
+def _qarz_eslat(hozir=None):
+    """Yetkazilgan, puli kelmagan hamma buyurtma — bitta qatorda (kuniga bir marta; bugun yetkazilgani ertadan)."""
+    hozir = hozir or time.time()
+    v = _kk_vaqt(hozir)
+    kun = v[:10]
+    if not QARZ_ESLATMA_SOAT[0] <= int(v[11:13]) < QARZ_ESLATMA_SOAT[1]:
+        return False
+    royxat = []
+    with _MIJOZ_LOCK:
+        for uid, m in _MIJOZ.items():
+            for b in (m or {}).get('buyurtma') or []:
+                if not _qarzmi(b) or b['holat'] == 'yolda' or b.get('sinov') or b.get('arxiv'):
+                    continue
+                y = b['yetkaz']
+                if y.get('qe') == kun:
+                    return False
+                if _kk_vaqt(float(y.get('qabul_ts') or b.get('holat_ts') or hozir))[:10] != kun:
+                    royxat.append((uid, dict(b)))
+    if not royxat:
+        return False
+    nom = [f"№{b['order']}" + (f' ({usd:g}$)' if usd is not None else '') for _, b in royxat for usd in [_chek_summa(b)[0]]]
+    natija, _ = _kk_tg('sendMessage', {'chat_id': ADMIN_ID, 'text': "💰 To'lov kutilyapti: " + ', '.join(nom)[:3900], 'reply_markup': {
+        'inline_keyboard': [[{'text': f"✅ №{b['order']} to'ladi", 'callback_data': f"bht:kun:{uid}:{b['order']}"}]
+                            for uid, b in royxat[:50]]}}, urinish=2)
+    if natija not in ('yuborildi', 'noaniq'):
+        return False
+    for uid, b in royxat:
+        _qarz_belgi(uid, b['order'], qe=kun)
+    return True
 
 
 # ══ 3301: «🚚 Yo'lda» — bot admindan isbot so'raydi ══
@@ -14159,18 +14364,12 @@ async def buyurtma_yolda_soroq(chat_id, message_id, cq_data, xabar=None):
         if not b or b.get('holat') not in ('kutilmoqda', 'tolandi', 'yolda') or not message_id or _ozimmi(b):   # 3420: olib ketish — savolsiz
             await buyurtma_holat_tugma(chat_id, message_id, cq_data, xabar)
             return
-        if b.get('holat') == 'yolda':   # 3761: allaqachon yo'lda — chek / havola qo'shiladi (eskisi almashadi), mijozga yana boradi
-            matn = (f"🧾 <b>№{html_escape(order)} — chek yoki taksi havolasini yuboring</b>\n"
-                    "Mijozga «Yo'lga chiqdi» xabari bilan boradi (oldingi isbot almashadi).")
-        else:
-            matn = (f"🚚 <b>№{html_escape(order)} — yo'lga chiqaryapsizmi?</b>\n"
-                    "🚕 taksi havolasi yoki 🧾 BTS cheki rasmini yuboring — mijozga «Yo'lga chiqdi» xabari bilan birga boradi.")
-        matn += "\n↩️ Bir nechta buyurtma bo'lsa — chekni shu xabarga reply qilib yuboring."
-        klava = [[{'text': "⏭ O'tkazib yuborish", 'callback_data': f'bhy:skip:{uid}:{order}'},
-                  {'text': '↩️ Bekor', 'callback_data': f'bhy:yoq:{uid}:{order}'}]]
-        tel = str(b.get('tel') or '').strip()[:40]
-        if tel and (b.get('tur') or (b.get('joy') or {}).get('tur')) == 'yandex':   # 5713: Yandex Go'da qabul qiluvchi raqami — bir bosishda
-            klava.insert(0, [{'text': f'📋 {tel} — nusxalash', 'copy_text': {'text': tel}}])
+        matn = f"🚚 <b>№{html_escape(order)}</b> — taksi havolasi yoki chek rasmini yuboring"   # 4895: bitta qator, faqat 2 tugma
+        _yolda_kut_ol(chat_id)   # muddati o'tganlar o'chadi
+        if any(c == int(chat_id or 0) and x['order'] != order for (c, _), x in _YOLDA_KUT.items()):
+            matn += ' (shu xabarga javob qilib yuboring)'
+        klava = [[{'text': "O'tkazib yuborish", 'callback_data': f'bhy:skip:{uid}:{order}'},
+                  {'text': 'Bekor', 'callback_data': f'bhy:yoq:{uid}:{order}'}]]
         natija, j = await blok(_kk_tg, 'sendMessage', {
             'chat_id': chat_id, 'parse_mode': 'HTML', 'text': matn,
             'reply_parameters': {'message_id': message_id, 'allow_sending_without_reply': True},
@@ -14260,7 +14459,7 @@ async def yolda_isbot_qabul(chat_id, message, k):
             await _yolda_soroq_yop(chat_id, k['soroq'], f"✅ №{order} — isbot qabul qilindi." if kod == 'ok'
                                    else f"ℹ️ №{order} — holat o'zgarmadi.")
         if kod == 'ok':   # 4266: Owner mijozga NIMA ketganini ko'radi (yoki ketmaganini) — yakundagi umumiy ⚠️ takrorlanmaydi
-            await blok(_mijozga_ketgan_adminga, chat_id, order, natija, nusxa, message.get('message_id'))
+            await blok(_mijozga_ketgan_adminga, chat_id, uid, order, natija, nusxa, message.get('message_id'))
             natija = 'yuborildi'
         await _buyurtma_holat_yakun(chat_id, uid, order, b, kod, natija)
     except Exception as e:
@@ -14409,6 +14608,7 @@ def _chek_yubor(uid, matn, klava=None, b=None, holat=''):
     natija, j = _kk_tg('sendMessage', p, urinish=2)
     if b is not None:
         _yuborilgan_yoz(b, holat, 'matn', natija, j)
+        _yozuv_belgi(uid, b, holat, natija, j)
     return natija
 
 
@@ -14460,7 +14660,7 @@ def _chek_boshla(uid, order, user=None):
         m = _mijoz_ol(uid)
         b = next((x for x in m['buyurtma'] if x.get('order') == order), None)
         til = _chek_tel_til(user, b)
-        if b and b.get('holat') == 'kutilmoqda':
+        if b and _tolov_kut(b):
             for x in m['buyurtma']:   # bir vaqtda bitta «chek kutilmoqda»
                 if x is not b and x.get('chek') == 'kut':
                     x['chek'] = ''
@@ -14481,7 +14681,7 @@ def _chek_boshla(uid, order, user=None):
         _chek_yubor(uid, _chek_matn(til, f"ℹ️ Buyurtma №{o} bekor qilingan.", f"ℹ️ Заказ №{o} отменён."),
                     {'inline_keyboard': [[_chek_admin_tugma()]]})
         return 'bekor'
-    if b.get('holat') != 'kutilmoqda':
+    if not _tolov_kut(b):
         _chek_yubor(uid, _chek_matn(til, f"✅ Buyurtma №{o} — to'lov allaqachon qabul qilingan. Rahmat!",
                                     f"✅ Заказ №{o} — оплата уже принята. Спасибо!"))
         return 'tolangan'
@@ -14568,7 +14768,7 @@ def _chek_oyna(uid, hozir=None):
             oy = None
         oy = dict(oy) if oy else None
     with _MIJOZ_LOCK:
-        ochiq = [b for b in _chek_buyurtmalar(uid) if b.get('holat') == 'kutilmoqda']
+        ochiq = [b for b in _chek_buyurtmalar(uid) if _tolov_kut(b)]
         if any(b.get('chek') == 'kut' for b in ochiq):
             return 'kut'
         if oy and any(b.get('order') == oy['order'] for b in ochiq):
@@ -14579,7 +14779,7 @@ def _chek_oyna(uid, hozir=None):
 def _chek_kutyapti(uid):
     """Mijozda «chek kutilmoqda» holati bormi (admin o'z lichkasida sinasa — rasm e'lon yasamasin)."""
     with _MIJOZ_LOCK:
-        return any(b.get('chek') == 'kut' and b.get('holat') == 'kutilmoqda' for b in _chek_buyurtmalar(uid))
+        return any(b.get('chek') == 'kut' and _tolov_kut(b) for b in _chek_buyurtmalar(uid))
 
 
 def _chek_admin_matn(b, davomi=False, soz='', yoq=False):
@@ -14717,7 +14917,7 @@ def _chek_ilovadan(uid, user, order, rasm=b'', nom='chek.jpg', mime='image/jpeg'
         return 'topilmadi'
     if b.get('holat') == 'bekor':
         return 'bekor'
-    if b.get('holat') != 'kutilmoqda':
+    if not _tolov_kut(b):
         return 'tolangan'
     if not rasm:   # 3386: faylsiz — mijoz yozgan izoh yoki hech narsa (adminga «chek yo'q»)
         return _chek_topshir(uid, user, order, [{'message_id': None, 'text': soz}], '')
@@ -14764,7 +14964,7 @@ def _chek_qabul(uid, user, message):
         else:
             oy = _CHEK_OYNA.get(uid)
             with _MIJOZ_LOCK:
-                hammasi = [dict(b) for b in _chek_buyurtmalar(uid) if b.get('holat') == 'kutilmoqda']
+                hammasi = [dict(b) for b in _chek_buyurtmalar(uid) if _tolov_kut(b)]
             takror = next((b for b in hammasi if fid and fid in (b.get('chek_fid') or [])), None)
             kut = next((b for b in hammasi if b.get('chek') == 'kut'), None)
             ochiq = _chek_ochiq(hammasi)   # 5710: karta buyurtmasi bor bo'lsa — naqdlar chetda
@@ -14840,7 +15040,7 @@ def _chek_tugma(uid, cq_data, user=None):
         mid = int(p[2])
         with _MIJOZ_LOCK:
             b = next((x for x in _chek_buyurtmalar(uid) if x.get('order') == order), None)
-        if not b or b.get('holat') != 'kutilmoqda':
+        if not _tolov_kut(b):
             return _chek_boshla(uid, order, user)   # holat bo'yicha tushuntiradi
         with _CHEK_QULF:
             t = _CHEK_TANLASH.pop((uid, mid), None)
@@ -15825,7 +16025,7 @@ def _buyurtma_tayyorla(uid, num, order, ism, tel, joy, kurs, qolgan_nums=(), son
         qolgan.append((e, ms.get(str(e.get('specId', '') or ''), {})))
         bron.append(str(n))
     matn = _buyurtma_matn(uid, elon, model, order, ism, tel, joy, kurs, qolgan, sonlar, ranglar, kel, kel_ogoh, ogoh, tel_ogoh)
-    t = {'matn': matn, 'bron': bron, 'b': {'tur': joy.get('tur') or '', 'tolov': joy.get('tolov') or '', 'joy': dict(joy)}}   # 3420: tugmalar uchun
+    t = {'matn': matn, 'bron': bron, 'b': {'tur': joy.get('tur') or '', 'tolov': joy.get('tolov') or '', 'joy': dict(joy), 'tel': tel}}   # 3420, 4895: tugmalar uchun
     sovga, tasdiq = _sovga_holat([elon] + [e for e, _ in qolgan], sonlar, ranglar, kel, ogoh)
     if sovga:   # 3295: yozuvga _buyurtma_sovga_qoy o'tkazadi
         t['b']['sovga'] = True   # 3641: tugmalar — sovg'a (to'lov tugmasi yo'q)
@@ -16812,6 +17012,7 @@ async def mijoz_holat_endpoint(request):
                          'tolov': 'naqd' if _naqdmi(b) else '',   # 3420
                          'ck': _chek_imzo(b.get('order')),   # 3397: to'lov sahifasidan chek kaliti
                          'yetkaz': _yetkaz_javob(b),   # 3288: isbot · qabul · sharh
+                         'yozolmaydi': bool((b.get('yetkaz') or {}).get('yoz')),   # 4895: bot mijozga yoza olmagan
                          'yetkazish': b.get('yetkazish') or 0, 'jonatildi': bool(b.get('jonatildi')),   # 3312
                          'tovar': [{'num': x.get('num'), 'nom': x.get('nom'), 'narx': x.get('narx'), 'soni': x.get('soni') or 1}
                                    for x in (b.get('tovar') or [])]}
@@ -16856,7 +17057,7 @@ async def chek_yukla_endpoint(request):
             user = json.loads(dict(urllib.parse.parse_qsl(init)).get('user') or '{}')
         except Exception:
             user = {}
-        natija = await blok(_chek_ilovadan, uid, user if isinstance(user, dict) else {}, order, rasm, nom, mime, izoh)
+        natija = await blok(_chek_tolovdan, uid, order, rasm, nom, mime, izoh, user if isinstance(user, dict) else {})   # 4895: bot yozolmasa ham chek adminga o'tadi
         if natija != 'qabul':
             with _CHEK_ILOVA_QULF:   # yetmagan chekni darhol qayta yuborsa bo'ladi
                 _CHEK_ILOVA_OXIRGI.pop(uid, None)
@@ -16893,9 +17094,9 @@ def _chek_uid_top(order):
     return None, None
 
 
-def _chek_tolovdan(uid, order, rasm=b'', nom='chek', mime='application/octet-stream', izoh=''):
+def _chek_tolovdan(uid, order, rasm=b'', nom='chek', mime='application/octet-stream', izoh='', user=None):
     """To'lov sahifasidan chek. Natija — _chek_ilovadan niki; 'bot_yoq' bo'lsa fayl adminga to'g'ridan-to'g'ri ('qabul')."""
-    natija = _chek_ilovadan(uid, {}, order, rasm, nom, mime, izoh)
+    natija = _chek_ilovadan(uid, user or {}, order, rasm, nom, mime, izoh)
     if natija != 'bot_yoq':
         return natija
     with _MIJOZ_LOCK:
@@ -16933,7 +17134,7 @@ def _chek_tolov_holat(b):
     h = b.get('holat')
     if h == 'bekor':
         return 'bekor'
-    if h != 'kutilmoqda':
+    if not _tolov_kut(b):
         return 'tolandi'
     return 'yuborildi' if b.get('chek') and b.get('chek') != 'kut' else ''
 
@@ -17173,6 +17374,7 @@ def _buyurtma_yetkaz(uid, order, amal, kim, isbot=None, sharh=None):
             if i >= j:
                 return 'eski', dict(b)
             y['yop_kim'], y['yop_ts'] = kim, hozir
+        _olg_belgi(b, y, eski, yangi)
         b['yetkaz'] = y
         if j > i:
             b['holat'], b['holat_ts'] = yangi, hozir
@@ -17377,6 +17579,10 @@ async def sharh_loop():
             await blok(_sharh_ish)
         except Exception as e:
             logger.error(f'sharh_loop: {type(e).__name__}')
+        try:
+            await blok(_qarz_eslat)   # 4895
+        except Exception as e:
+            logger.error(f'qarz_eslat: {type(e).__name__}')
         await asyncio.sleep(SHARH_ORALIQ_S)
 
 
@@ -17466,11 +17672,13 @@ def _isbot_rasm_yubor(uid, b, rasm, havola='', nusxa=False):
         natija, j = _kk_tg('sendPhoto', {'chat_id': uid, 'photo': rasm, 'caption': matn, 'parse_mode': 'HTML',
                                          **({'reply_markup': klava} if klava else {})}, timeout=40, urinish=2)
         _yuborilgan_yoz(b, 'yolda', 'rasm', natija, j)   # 3812
+        _yozuv_belgi(uid, b, 'yolda', natija, j)
         return (natija, rasm, _nusxa_ol(natija, j)) if nusxa else (natija, rasm)
     natija, j = _kk_tg('sendPhoto', {'chat_id': uid, 'caption': matn, 'parse_mode': 'HTML',
                                      **({'reply_markup': klava} if klava else {})},
                        files={'photo': ('isbot.jpg', rasm, 'image/jpeg')}, timeout=40, urinish=2)
     _yuborilgan_yoz(b, 'yolda', 'rasm', natija, j)   # 3812
+    _yozuv_belgi(uid, b, 'yolda', natija, j)
     if natija != 'yuborildi':
         _, j = _kk_tg('sendPhoto', {'chat_id': ADMIN_ID, 'caption': f"🚚 №{html_escape(b.get('order', ''))} — yetkazish "
                                     f"isboti (mijozga bormadi)"},
@@ -17529,7 +17737,7 @@ async def buyurtma_qabul_endpoint(request):
         if kod in ('bekor', 'erta'):
             return web.json_response({'error': kod, 'holat': b.get('holat')}, status=409)
         if kod == 'ok':
-            asyncio.get_event_loop().run_in_executor(None, _yetkaz_adminga, uid, b, 'qabul')
+            asyncio.get_event_loop().run_in_executor(None, lambda: (_yetkaz_adminga(uid, b, 'qabul'), _qarz_soroq(uid, order)))
             asyncio.create_task(_admin_xb_holat(uid, order, b))   # epaqa: buyurtma xabarida «📦 Yetkazildi» tugmasi qolmasin
         return web.json_response({'ok': True, 'holat': b.get('holat'), 'takror': kod == 'eski', 'yetkaz': _yetkaz_javob(b)})
     except Exception as e:
@@ -17724,6 +17932,8 @@ async def admin_buyurtma_endpoint(request):
             asyncio.get_event_loop().run_in_executor(None, _sotuv_sheet_yoz, mid, b)
         if kod == 'ok' and b.get('holat') != oldin:   # epaqa: saytdan surilgan bosqich — Telegram'dagi admin xabarlarida ham
             asyncio.create_task(_admin_xb_holat(mid, order, b))
+            if not jim:
+                _fonda(_qarz_soroq, mid, order)   # 4895
         return web.json_response({'ok': True, 'holat': b.get('holat'), 'mijozga': natija == 'yuborildi',
                                   'takror': kod == 'eski', 'yetkaz': _yetkaz_javob(b)})
     except Exception as e:
@@ -18174,6 +18384,19 @@ async def tg_login_holat_endpoint(request):
     except Exception as e:
         logger.error(f'tg_login_holat_endpoint: {type(e).__name__}')
         return web.json_response({'ok': False})
+
+
+async def yozish_ruxsat_endpoint(request):
+    """4895: saytda Telegram yozish ruxsati berildi. {initData} → yetmagan xabar(lar) fonda ketadi. Imzosiz — 401."""
+    try:
+        uid = check_init_data((await request.json()).get('initData', ''))
+        if not uid:
+            return web.json_response({'error': 'Imzo notogri'}, status=401)
+        _fonda(_yetmagan_yubor, uid)
+        return web.json_response({'ok': True})
+    except Exception as e:
+        logger.error(f'yozish_ruxsat_endpoint: {type(e).__name__}')
+        return web.json_response({'error': 'xato'}, status=500)
 
 
 # 4890: Apps Script sekin bo'lsa (get_konkurs 20 s × 2) sayt 36 s javobsiz qolardi. Endi: qatnashchi zaxirada ma'lum —
@@ -18639,6 +18862,7 @@ async def main():
     app.router.add_post('/tg_login', tg_login_endpoint)           # 4429: brauzerda Telegram Login Widget (imzo → tok)
     app.router.add_post('/veb_admin', veb_admin_endpoint)           # 4436: brauzerda kirgan Owner — admin
     app.router.add_get('/tg_login_holat', tg_login_holat_endpoint)   # 4429: domen tayyormi (BotFather /setdomain)
+    app.router.add_post('/yozish_ruxsat', yozish_ruxsat_endpoint)
     app.router.add_post('/kirish_holat', kirish_holat_endpoint)   # BUGUN224: konkurs qatnashchisi — saytda avto-kirish   # BUGUN171: «Sotib olish» — adminga darhol xabar
     app.router.add_post('/konkurs/captcha', konkurs_captcha_endpoint)   # BUGUN125: Mini App tekshiruvi
     app.router.add_post('/konkurs/qatnash', konkurs_qatnash_endpoint)
