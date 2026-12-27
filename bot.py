@@ -2753,6 +2753,9 @@ def tugadi_matni(elon):
     if elon_status(elon) == 'sold':
         return 'QOLMADI' if kop_donali(elon) and _sotilgan_n(elon) != 1 else 'SOTILDI'
     if elon_status(elon) == 'active' and soni_val(elon) == 0:
+        # 6510 (Owner #4584): hali postga chiqmagan va birortasi ham sotilmagan — soni to'ldirilmagan, sotuvda
+        if not kanal_msg_id(elon) and _sotilgan_n(elon) == 0:
+            return None
         return 'QOLMADI'
     return None
 
@@ -3652,7 +3655,8 @@ def build_toplam_html(items, models_by_id, kollaj=False):
         oraliq = f' · <b>{fmt(lo)}$</b>' if lo == hi else f' · <b>{fmt(lo)}–{fmt(hi)}$</b>'
     jami = f'<p>{len(items)} ta tovar / {len(items)} шт.{oraliq}</p>'
 
-    if len(items) <= 5:
+    # 6510: bitta seriya aksessuari («8a + 8 + 8 Pro») — 10 tagacha ham nomma-nom (modellar ro'yxati shu yerda)
+    if len(items) <= 5 or (len(items) <= 10 and set(turlar) <= set(TOPLAM_TURLAR) and toplam_seriya(items, models_by_id)):
         qatorlar = []
         for e in items:
             num = int(float(e.get('num', 0) or 0))
@@ -3861,11 +3865,12 @@ def toplam_guruhlari(items, models):
     return out
 
 
-def kanal_toplam(nums):
+def kanal_toplam(nums, birga=False):
     """B29 (A18 a): saytda belgilangan e'lonlar → har kanalga BITTA to'plam posti (3403: o'z yo'nalishi kanaliga; turli
     yo'nalish — har kanalga o'zinikilar, kanalga bittasi tushsa — o'sha e'lonning oddiy posti).
     Kanalda posti bor / chala / o'chirilgan / OLX e'lon o'tkazib yuboriladi (ikki marta chiqmasin).
     Bitta qolsa va u telefon/kamera bo'lsa — oddiy post (kanal_post).
+    birga (6510): tasdiqlangan guruh kartasi — rang guruhidagi e'lon ham shu postga kiradi (guruhning o'z posti bo'lmasa).
     id: hammasi umumiy kanalda — eskicha «a123»; boshqa kanalga ketsa — «camera:a123» (ikki kanalda — «mobile:a5 pc:a7»).
     Natija: (mid, xato, yuborilgan nomerlar, [{'num', 'sabab'}]); mid — birinchi chiqqan post."""
     tanlangan, otkazildi, models = [], [], {}
@@ -3878,7 +3883,7 @@ def kanal_toplam(nums):
             otkazildi.append({'num': int(n), 'sabab': 'kanalda posti bor'})
         elif 'olx' in elon_yonalishlar(elon, models):   # 3228: yashirin bo'lim — kanal_post kabi
             otkazildi.append({'num': int(n), 'sabab': "OLX e'loni kanalga chiqmaydi"})
-        elif guruh_idsi(elon):   # BUGUN251: rang guruhi o'z posti bilan chiqadi
+        elif guruh_idsi(elon) and not (birga and not _guruh_postlimi(elon)):   # BUGUN251: rang guruhi o'z posti bilan chiqadi
             otkazildi.append({'num': int(n), 'sabab': "rang guruhida — guruh blokidan «Kanalga»"})
         else:
             tanlangan.append(elon)
@@ -4702,10 +4707,23 @@ def kanal_karta_qatori(azolar, models, gid=''):
 KARTA_MATN_MAX = 9000   # AppScript KARTA_KOR.izoh
 
 
-def kanal_karta_royxat(nums, guruh=False):
+def _guruh_postlimi(elon):
+    """E'lonning rang guruhi kanalda o'z postiga ega yoki posti o'chirilgan — boshqa postga qo'shilmaydi."""
+    gid = guruh_idsi(elon)
+    if not gid or gid not in (_ELON_CACHE.get('guruhlar') or {}):
+        return False
+    g = guruh_ol(gid)[0]
+    return bool(guruh_kanal_oqi(g).get('m') or guruh_kanaldan_ochirilganmi(g))
+
+
+def kanal_karta_royxat(nums, guruh=False, birga=False):
     """Nomerlar → (karta qatorlari, [{'num', 'sabab'}]). Rang guruhi — bitta karta; kanalda bitta postda turganlari — bitta karta;
-    guruh=True — qolganlari har joyga (kanal / mavzu) bitta karta, aks holda har biri alohida."""
+    guruh=True — qolganlari har joyga (kanal / mavzu) bitta karta, aks holda har biri alohida.
+    birga=True (6510) — berilganlar bitta e'lon: turli rang guruhidagilari ham bitta kartada (hammasi bitta guruhda bo'lsa — guruh kartasi)."""
     toda, otkazildi, models = {}, [], {}
+    if birga:
+        gidlar = {guruh_idsi(e) if e else '' for e in (elon_cache_get(str(n))[0] for n in nums)}
+        birga = len(gidlar) > 1 or gidlar == {''}
     for n in dict.fromkeys(str(x) for x in nums):
         e, md = elon_cache_get(n)
         models = md or models
@@ -4719,10 +4737,12 @@ def kanal_karta_royxat(nums, guruh=False):
             otkazildi.append({'num': int(n), 'sabab': 'sotilgan'})
         else:
             gid = guruh_idsi(e)
-            if gid and gid in (_ELON_CACHE.get('guruhlar') or {}):
+            if gid and gid in (_ELON_CACHE.get('guruhlar') or {}) and not (birga and not post and not _guruh_postlimi(e)):
                 k = ('g', gid)
             elif post:
                 k = ('p', post)
+            elif birga:
+                k = ('b', '')
             else:
                 k = ('q', kanal_karta_qayer(e, models)) if guruh else ('n', n)
             toda.setdefault(k, []).append(e)
@@ -4736,10 +4756,10 @@ def kanal_karta_royxat(nums, guruh=False):
     return out, otkazildi
 
 
-def kanal_karta_och(nums, guruh=False):
+def kanal_karta_och(nums, guruh=False, birga=False):
     """`Kanal` varag'ida karta ochadi — kanalga / guruhga HECH NARSA yuborilmaydi. (natija ro'yxati yoki None, xato, o'tkazilganlar)."""
     try:
-        royxat, otkazildi = kanal_karta_royxat(nums, guruh)
+        royxat, otkazildi = kanal_karta_royxat(nums, guruh, birga)
         if not royxat:
             return None, "karta ochiladigan e'lon yo'q", otkazildi
         if not SHEET_URL:
@@ -5159,7 +5179,7 @@ def _sn_karta_yubor(nums):
         idlar = [kanal_msg_id(e) for e in elonlar]
         if all(idlar):
             return idlar[0], ''
-        if any(idlar):
+        if any(idlar) or (len(nums) > 1 and any(_guruh_postlimi(e) for e in elonlar)):
             return None, "bir qismi kanalda bor"
         x = {'num': nums[0]}
     if str(karta.get('post') or '').strip():
@@ -5169,7 +5189,7 @@ def _sn_karta_yubor(nums):
         return None, 'asosiy kanal sozlanmagan (test)'
     if gid or len(nums) == 1:
         return _navbat_yubor(x)
-    mid, xato = kanal_toplam([str(n) for n in nums])[:2]
+    mid, xato = kanal_toplam([str(n) for n in nums], birga=True)[:2]
     return mid, xato
 
 
@@ -5453,8 +5473,26 @@ def _sn_nums(v):
     return list(dict.fromkeys(int(n) for n in v if str(n).isdigit()))[:40]
 
 
+SARDOR_RASM_MAX = 4 * 1024 * 1024
+
+
+def sardor_rasm(fayl):
+    """6510: Sardor saytida yasalgan guruh kollaji (base64 JPEG / PNG) → ImageKit havolasi."""
+    try:
+        b = base64.b64decode(str(fayl or ''), validate=True)
+    except ValueError:
+        b = b''
+    tur = 'jpg' if b[:3] == b'\xff\xd8\xff' else 'png' if b[:8] == b'\x89PNG\r\n\x1a\n' else ''
+    if not tur or len(b) > SARDOR_RASM_MAX:
+        return {'ok': False, 'xato': 'rasm yaroqsiz'}
+    url = imagekit_yubor(b, f'{int(time.time()*1000)}_guruh.{tur}')
+    return {'ok': True, 'url': url} if url else {'ok': False, 'xato': 'rasm yuklanmadi'}
+
+
 def sardor_amal(d):
     amal, joy = str(d.get('amal') or ''), 'tc' if d.get('joy') == 'tc' else 'kanal'
+    if amal == 'rasm':
+        return sardor_rasm(d.get('fayl'))
     nums = _sn_nums(d.get('num') or [])
     if amal == 'holat':
         return sardor_holat()
@@ -8694,8 +8732,11 @@ def upload_to_imagekit(file_id, papka='/kraken', kengaytma='jpg'):
         return ''
 
     # 2) ImageKit'ga yuklaymiz (Basic Auth: private_key username, parol bo'sh)
-    fname = f"{int(time.time()*1000)}_{file_id[:8]}.{kengaytma}"
+    return imagekit_yubor(content, f"{int(time.time()*1000)}_{file_id[:8]}.{kengaytma}", papka)
 
+
+def imagekit_yubor(content, fname, papka='/kraken'):
+    """Tayyor baytlarni ImageKit'ga yuklaydi → URL | ''. 6510: Sardor saytidagi kollaj ham shu yo'ldan."""
     def ik():
         r = req.post(
             IK_UPLOAD_URL,
@@ -19382,7 +19423,7 @@ async def kanal_toplam_endpoint(request):
 
 async def kanal_karta_endpoint(request):
     """4894: «Telegramga chiqar» → `Kanal` varag'ida karta (yuborilmaydi). Faqat admin.
-    {initData, nums: [248, …], guruh: bool} → {ok, natija: [{karta, num, bor | yangi, bosqich}], otkazildi}."""
+    {initData, nums: [248, …], guruh: bool, birga: bool} → {ok, natija: [{karta, num, bor | yangi, bosqich}], otkazildi}."""
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
@@ -19394,7 +19435,7 @@ async def kanal_karta_endpoint(request):
         nums = [str(n).strip() for n in nums]
         if not all(re.fullmatch(r'[0-9]{1,6}', n) for n in nums):
             return web.json_response({'error': 'Nomer notogri'}, status=400)
-        natija, xato, otkazildi = await blok(kanal_karta_och, nums, data.get('guruh') is True)
+        natija, xato, otkazildi = await blok(kanal_karta_och, nums, data.get('guruh') is True, data.get('birga') is True)
         return web.json_response({'ok': natija is not None, 'natija': natija or [], 'error': xato, 'otkazildi': otkazildi})
     except Exception as e:
         logger.error(f'kanal_karta_endpoint: {type(e).__name__}')
