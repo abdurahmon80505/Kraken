@@ -11025,14 +11025,28 @@ def tashco_ish_shakl(num, elon, kalit, post=None):
             'usul': 'f', 'kanal': post[0], 'kanal_mid': int(post[1])}
 
 
-def _tc_jasurga_post(elon, models, kalit, h):
+def _tc_ish_azolar(ish):
+    """6510: Sardor navbatidagi guruh kartasi — sotuvdagi a'zolari (bitta post bo'lib ketadi). [] — yakka e'lon yoki hammasi
+    kanalda bitta postda turibdi (o'sha post forward qilinadi)."""
+    azo = []
+    for n in dict.fromkeys(str(n) for n in ish.get('n') or []):
+        e = elon_cache_get(n)[0]
+        if e and elon_status(e) == 'active':
+            azo.append((n, e))
+    if len(azo) < 2:
+        return []
+    postlar = {str(e.get('channel_message_id', '') or '').strip() if kanal_msg_id(e) else '' for _, e in azo}
+    return [] if TASHCO_KANAL_FORWARD and MAIN_KANALLAR and len(postlar) == 1 and '' not in postlar else [n for n, _ in azo]
+
+
+def _tc_jasurga_post(elon, models, kalit, h, azo=None):
     """4815: kanal posti yo'q e'lon — bot kanal posti yasovchisi bilan NUSXA guruhning bo'lim mavzusiga chiqaradi, Jasur
     shuni TashComp'ga forward qiladi (tugmalar saqlanadi). ((chat, mid), '') yoki (None, xato)."""
     chat = tashco_klon_id()
     thread = int(((h.get('klon') or {}).get('m') or {}).get(kalit) or 0)
     if not chat or not thread or chat == TASHCO_NISHON:
         return None, 'NUSXA guruh sozlanmagan (/tashco)'
-    azo = _tc_tg_azolar(h, elon.get('num')) if kalit != 'aksessuar' else []   # 4869: guruh — bitta post
+    azo = azo or (_tc_tg_azolar(h, elon.get('num')) if kalit != 'aksessuar' else [])   # 4869: guruh — bitta post
     if azo:
         mid, xato = _429_bilan(_tc_guruh_post, chat, thread, azo, kalit)
     else:
@@ -11062,9 +11076,10 @@ def tashco_ish_ber():
             _TC_JOY['izoh'] = f"⚠️ №{num} endi faol emas (sotilgan?) — o'tkazib yuborildi."
         tashco_saqla()
         return {'ok': True, 'ish': None}
-    javob = tashco_ish_shakl(num, elon, kalit)
+    azo = _tc_ish_azolar(ish)   # 6510: karta guruhi — birinchisining posti emas, hammasi bitta postda
+    javob = None if azo else tashco_ish_shakl(num, elon, kalit)
     if not javob:
-        post, xato = _tc_jasurga_post(elon, models, kalit, h)
+        post, xato = _tc_jasurga_post(elon, models, kalit, h, azo)
         javob = tashco_ish_shakl(num, elon, kalit, post) if post else None
         if not javob:
             with _tc_qulf:
@@ -11094,6 +11109,8 @@ def tashco_natija(num, mid, usul, xato=''):
                                           'chiqqan': True, 'post': str(int(mid))}])   # 4909: «Chiqqan» ga havola
             _tc_qayd(h, num, kalit, mid, 'f' if usul == 'f' else 'b')
             _tc_tg_log(h, num, time.time())   # 4869
+            for n in ish.get('n') or []:   # 6510: karta guruhi — haftalik chegara hammasiga
+                h['log'][str(n)] = int(time.time())
             if not h['korildi'] and not h['sinov'].get('mid'):
                 h['sinov'] = {'num': int(num), 'mid': int(mid), 'ts': int(time.time())}
                 sinov = True
