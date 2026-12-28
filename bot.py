@@ -12672,52 +12672,8 @@ async def label_endpoint(request):
 #
 #  Yechim: Telegram'ning o'z yo'li — savePreparedInlineMessage. Bot xabarni
 #  OLDINDAN tayyorlab qo'yadi, sayt esa Telegram.WebApp.shareMessage(id) bilan
-#  «Kimga yuborish» oynasini ochadi. Do'stga ODDIY RASM keladi, ostida nom va
-#  narx, tagida tugma — tugma e'lonni BIR qadamda Mini App'da ochadi.
+#  «Kimga yuborish» oynasini ochadi. Do'stga kanal postining o'zi (rich) keladi.
 # ══════════════════════════════════════════════════════════════════════════
-
-def _share_result(num, elon, model):
-    """Ulashish uchun tayyor inline natija (rasm + qisqa matn + tugma).
-
-    build_elon ATAYLAB ishlatilmaydi: u kanal uchun uzun matn va PREMIUM emoji
-    yasaydi. Premium emoji oddiy mijozning chatida ko'rinmaydi — do'stga
-    buzilgan belgilar borardi. Shu sabab bu yerda qisqa, sof HTML matn.
-    """
-    images = images_of(elon)   # B36: suv belgisi joyi kesilgan toza manzil
-    rasm = images[0] if images else ''
-    if not rasm:
-        return None       # type=photo uchun rasm SHART; rasmsiz e'lon ulashilmaydi
-
-    # Telegram rasmni o'zi yuklab oladi — kichigi tezroq va ishonchliroq
-    rasm = _ik_olcham(rasm, 'w-800,q-80')
-
-    nom = elon_nomi(elon, model, 'uz')   # G12: e'lonning o'z nomi
-    xotira = elon_qavs(elon)   # BUGUN260-7: xotira + xususiyat
-    rang = clean_color(elon.get('color') or '')
-    narx = str(elon.get('price', '')).replace('.0', '')
-    cycle = str(elon.get('cycle', '') or '').replace('.0', '')
-    cond_uz, _cond_ru, _emoji = holati_matni(elon.get('condition', 'used') or 'used', cycle)
-
-    sarlavha = nom if toliq_nommi(elon) else nom + (f' ({xotira})' if xotira else '') + (f' {rang}' if rang else '')   # 4805
-    narx_qatori = 'Sotildi' if elon_status(elon) == 'sold' else f'{narx}$'
-
-    caption = (f'<b>{html_escape(sarlavha)}</b>\n'
-               f'{html_escape(narx_qatori)} · {html_escape(cond_uz)}\n'
-               f"E'lon №{num} · @{BOT_USERNAME}")
-
-    return {
-        'type': 'photo',
-        'id': f'elon{num}',
-        'photo_url': rasm,
-        'thumbnail_url': rasm,
-        'caption': caption,
-        'parse_mode': 'HTML',
-        'reply_markup': {'inline_keyboard': [[{
-            'text': "Ko'rish / Открыть",
-            'url': f'https://t.me/{BOT_USERNAME}?startapp=elon_{num}',
-        }]]},
-    }
-
 
 def _init_data_eski_botdanmi(init_data):
     """4863 (Owner #3020 «Ulashish ishlamaydi»): Mini App eski bot orqali ochilgan bo'lsa (eski kanal postlari, eski havolalar),
@@ -12737,35 +12693,48 @@ def _init_data_eski_botdanmi(init_data):
         return False
 
 
+ULASH_KUTISH = 20.0            # Owner #4618: rasmlari hali yuklanmagan e'londa ulashish shuncha kutadi (bir marta — file_id jadvalda qoladi)
+
+
+def _ulash_natija(elon, models):
+    """Ulashish xabari — FAQAT kanal rich posti (Owner #4618, #4622: eski «rasm + qisqa matn + Ko'rish» kartasi olib tashlandi).
+    Rasm file_id'lari yo'q bo'lsa hozir yuklanadi va kutiladi; baribir yo'q — None (sayt havola ulashadi)."""
+    natija = inline_natija(elon, models)
+    if natija or not images_of(elon):
+        return natija
+    kalitlar = inline_kalitlari(elon)
+    rasm_navbatga(kalitlar)
+    oxiri = time.monotonic() + ULASH_KUTISH
+    while any(k in _rasm_kutilmoqda and k not in _RASM_FID for k in kalitlar) and time.monotonic() < oxiri:
+        time.sleep(0.25)
+    return inline_natija(elon, models)
+
+
 def save_prepared_share(uid, num, eski_bot=False):
     """Telegram'da tayyor xabarni saqlaydi. (id, '') yoki (None, sabab) qaytaradi.
-    4863: eski_bot — Mini App eski bot orqali ochilgan; xabar o'sha bot nomidan saqlanadi."""
+    eski_bot — Mini App eski bot orqali ochilgan: rasm file_id'lari yangi botniki, xabar yasalmaydi — sayt havola ulashadi."""
     elon, models = elon_cache_get(num)         # G10.3: xotiradan (tez), yo'q bo'lsa Sheets
     if not elon:
         return None, 'topilmadi'
     if elon_status(elon) in ('deleted', 'waited'):
         return None, 'yopiq'
-    karta = _share_result(num, elon, models.get(str(elon.get('specId', '') or ''), {}))
-    if not karta:
+    if eski_bot:
+        return None, 'eski bot'
+    natija = _ulash_natija(elon, models)
+    if not natija:
+        logger.error(f'ulashish: №{num} rasmlari tayyor emas — havola bilan')
         return None, 'rasmsiz'
-    # 4703: rasmlari yuklangan faol e'lon — kanal rich posti (inline bilan bir xil); file_id shu botniki — eski bot karta
-    rich = inline_natija(elon, models) if not eski_bot and elon_status(elon) == 'active' else None
-    api = f'https://api.telegram.org/bot{ESKI_BOT_TOKEN}' if (eski_bot and ESKI_BOT_TOKEN) else TG_API
-    for natija in ([rich] if rich else []) + [karta]:
-        try:
-            r = req.post(f'{api}/savePreparedInlineMessage', json={
-                'user_id': uid,
-                'result': natija,
-                'allow_user_chats': True,
-                'allow_group_chats': True,
-                'allow_channel_chats': True,
-            }, timeout=20).json()
-        except Exception as e:
-            logger.error(f'savePreparedInlineMessage tarmoq: {e}')
-            return None, 'tarmoq'
-        if r.get('ok') or natija is karta:
-            break
-        logger.error(f"savePreparedInlineMessage rich rad etildi: {r.get('description')} — karta bilan")
+    try:
+        r = req.post(f'{TG_API}/savePreparedInlineMessage', json={
+            'user_id': uid,
+            'result': natija,
+            'allow_user_chats': True,
+            'allow_group_chats': True,
+            'allow_channel_chats': True,
+        }, timeout=20).json()
+    except Exception as e:
+        logger.error(f'savePreparedInlineMessage tarmoq: {e}')
+        return None, 'tarmoq'
     if not r.get('ok'):
         # Eng ehtimolli sabab: BotFather'da inline rejim yoqilmagan
         logger.error(f"savePreparedInlineMessage: {r.get('description')}")
@@ -14933,8 +14902,8 @@ async def yolda_isbot_qabul(chat_id, message, k):
 # 3420: to'lov sahifasi Store ichida (eski nuqta-tech-tolov.netlify.app shu yerga yo'naltiradi). Env eski manzilni bersa ham — Store'niki.
 TOLOV_URL = os.environ.get('TOLOV_URL', '').strip()
 # 3699: env'dagi vaqtinchalik nuqtatech-store.netlify.app ham eski — o'z domen (ikki sakrash bo'lmasin).
-if not TOLOV_URL or 'nuqta-tech-tolov' in TOLOV_URL or 'nuqtatech-store.netlify.app' in TOLOV_URL:
-    TOLOV_URL = 'https://nuqtatech.uz/tolov-sotib/'
+if not TOLOV_URL or 'tolov-sotib' in TOLOV_URL or 'nuqta-tech-tolov' in TOLOV_URL or 'nuqtatech-store.netlify.app' in TOLOV_URL:
+    TOLOV_URL = 'https://nuqtatech.uz/tolov/'
 _CHEK_QULF = threading.Lock()
 _CHEK_ALBOM = {}      # (uid, media_group_id) → {'t', 'order' | None (so'ralmoqda), 'mid': [xabar id'lari]}
 _CHEK_TANLASH = {}    # (uid, message_id) → {'t', 'fid', 'mgid'} — «qaysi buyurtma?» deb so'ralgan chek
@@ -15037,7 +15006,7 @@ def _chek_buyurtma_matn(b):
     return _chek_matn(
         b.get('til'),
         f"🛒 <b>Buyurtma №{o}</b>\n\n{qat}\n💵 Jami: <b>{jami}</b>\n\n"
-        f"To'lovni amalga oshiring, so'ng «🧾 To'landim» tugmasini bosib chekni yuboring.",
+        f"To'lovni qiling, so'ng «🧾 To'landim» tugmasini bosib chekni yuboring.",
         f"🛒 <b>Заказ №{o}</b>\n\n{qat}\n💵 Итого: <b>{jami}</b>\n\n"
         f"Оплатите заказ, затем нажмите «🧾 Оплатил» и отправьте чек.")
 
@@ -19275,7 +19244,7 @@ async def elon_changed_endpoint(request):
     Himoya: initData imzosi + FAQAT ADMIN_ID. Oddiy mijoz bu yo'lga kira olmaydi
     (aks holda begona odam xotiradagi narxni buzib, ulashish xabarini o'zgartirardi).
     Kelgan e'lon Sheets'ga yozilgan payload'ning o'zi (sayt elonPayload) —
-    images JSON matn, price/cycle matn; _share_result ikkalasini ham tushunadi.
+    images JSON matn, price/cycle matn.
     """
     try:
         data = await request.json()
