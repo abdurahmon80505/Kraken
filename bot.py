@@ -5311,7 +5311,16 @@ def _sn_tc_kalit(num):
     elon, models = elon_cache_get(str(num))
     if not elon or elon_status(elon) != 'active':
         return ''
-    return tashco_bolim(elon) or tashco_avto(elon, models) or ''
+    return tashco_bolim(elon) or _tc_karta_bolim(num) or tashco_avto(elon, models) or ''
+
+
+def _tc_karta_bolim(num):
+    """TashComp kartasida tanlangan bo'lim (kalit) — belgi qo'yilmagan karta Sardorda ko'ringan bo'limiga chiqadi (#4723)."""
+    for x in _KARTALAR['tc']['r']:
+        if int(num) in _karta_num(x):
+            nom = str(x.get('kategoriya') or '').strip()
+            return next((k for k, n in TASHCO_NOM.items() if n == nom), '')
+    return ''
 
 
 def _sn_tc_tick(h):
@@ -5491,6 +5500,89 @@ def sardor_rasm(fayl):
     return {'ok': True, 'url': url} if url else {'ok': False, 'xato': 'rasm yuklanmadi'}
 
 
+def _sardor_karta_yop(joy, nums):
+    r = req.post(SHEET_URL, data=json.dumps({'action': 'kartaYop', 'joy': joy, 'key': API_KEY, 'num': nums}),
+                 headers={'Content-Type': 'text/plain'}, timeout=60)
+    return bool((r.json() or {}).get('ok'))
+
+
+def _sardor_karta_och(joy, nums, bolim=''):
+    """Bitta karta: berilganlar birga. '' yoki xato matni. Hech qayerga yuborilmaydi."""
+    if joy == 'kanal':
+        natija, xato, _ = kanal_karta_och(nums, birga=True)
+    else:
+        juft = [elon_cache_get(str(n)) for n in nums]
+        x = kanal_karta_qatori([e for e, _ in juft], next((m for _, m in juft if m), {}))
+        x['num'] = nums
+        x.pop('qayer', None)
+        x.pop('post', None)
+        x['izoh'] = ''
+        if len(x['nomi']) > 200:
+            x['nomi'] = x['nomi'].split(' + ')[0] + f' — {len(nums)} xil'
+        x['kategoriya'] = bolim
+        x['kam'] = [k for k in x['kam'] if k != 'matni uzun'] + ([] if bolim else ["toifa yo'q"])
+        r = req.post(SHEET_URL, data=json.dumps({'action': 'kartaOch', 'joy': 'tc', 'key': API_KEY, 'royxat': [x]}),
+                     headers={'Content-Type': 'text/plain'}, timeout=60)
+        d = r.json() or {}
+        natija, xato = d.get('natija') or [], '' if d.get('ok') else 'jadvalga yozilmadi'
+    if xato:
+        return xato
+    bor = [set(map(int, y.get('num') or [])) for y in natija if isinstance(y, dict) and y.get('karta')]
+    return '' if bor == [set(nums)] else 'karta ochilmadi'
+
+
+def sardor_guruh(joy, guruhlar):
+    """#4723: chiqmagan kartalarni birlashtirish / ajratish — faqat varaqda, hech narsa yuborilmaydi.
+    guruhlar — yangi bo'linish; tegishli eski kartalarning hamma a'zosi shu yerda bo'lishi shart."""
+    hamma = [n for g in guruhlar for n in g]
+    if not hamma or len(hamma) != len(set(hamma)) or len(hamma) > 60:
+        return {'ok': False, 'xato': 'noto‘g‘ri guruh'}
+    if not tashco_yukla() or not kartalar_yukla(joy):
+        return {'ok': False, 'xato': 'holat yuklanmadi'}
+    s = set(hamma)
+    eski = [x for x in _KARTALAR[joy]['r'] if _karta_num(x) & s]
+    if set().union(*map(_karta_num, eski)) != s:
+        return {'ok': False, 'xato': 'kartalar o‘zgargan — yangilang'}
+    if any(str(x.get('post') or '').strip() for x in eski):
+        return {'ok': False, 'xato': 'chiqqan karta birlashtirilmaydi'}
+    with _tc_qulf:
+        h = _TC_JOY['h']
+        band = {int(n) for x in h['tn' if joy == 'tc' else 'kn'] if x.get('h') != 'x' for n in x['n']}
+        if joy == 'tc':
+            band |= {int(n) for n in (h.get('reja') or {}) if str(n).isdigit()}
+            ish = str((h.get('ish') or {}).get('num') or '')
+            band |= {int(ish)} if ish.isdigit() else set()
+    if band & s:
+        return {'ok': False, 'xato': 'navbatda turibdi'}
+    for n in hamma:
+        e, _ = elon_cache_get(str(n))
+        if not e or elon_status(e) != 'active':
+            return {'ok': False, 'xato': f'№{n} sotuvda emas'}
+    if joy == 'kanal':
+        for g in guruhlar:   # rang guruhi / posti borlar bitta kartaga sig'masa — hech narsa yopilmaydi
+            r, otkazildi = kanal_karta_royxat(g, birga=True)
+            if otkazildi or len(r) != 1 or set(map(int, r[0]['num'])) != set(g):
+                return {'ok': False, 'xato': 'bular bitta postga tushmaydi'}
+    bolim = {n: str(x.get('kategoriya') or '') for x in eski for n in _karta_num(x)}
+    eski_g = [sorted(_karta_num(x)) for x in eski]
+    xato = ''
+    try:
+        xato = '' if _sardor_karta_yop(joy, hamma) else 'jadvalga yozilmadi'
+        for g in ([] if xato else guruhlar):
+            xato = _sardor_karta_och(joy, g, bolim.get(g[0], ''))
+            if xato:
+                break
+        if xato:   # yarim yo'lda qolmasin — avvalgi kartalar qaytariladi
+            _sardor_karta_yop(joy, hamma)
+            for g in eski_g:
+                _sardor_karta_och(joy, g, bolim.get(g[0], ''))
+    except Exception as e:
+        logger.error(f'sardor_guruh {joy}: {type(e).__name__}')   # URL / kalit logga tushmasin
+        xato = xato or 'jadval javob bermadi — yangilab ko‘ring'
+    kartalar_yukla(joy)
+    return {'ok': not xato, 'xato': xato}
+
+
 def sardor_amal(d):
     amal, joy = str(d.get('amal') or ''), 'tc' if d.get('joy') == 'tc' else 'kanal'
     if amal == 'rasm':
@@ -5501,6 +5593,9 @@ def sardor_amal(d):
     if amal == 'yubor':
         kartalar = [n for n in map(_sn_nums, (d.get('kartalar') or [])[:SARDOR_NAVBAT_MAX]) if n]
         return sardor_yubor(joy, kartalar, d.get('qayta') is True) if kartalar else {'ok': False, 'xato': 'karta yo‘q'}
+    if amal == 'guruh':
+        g = d.get('guruhlar')
+        return sardor_guruh(joy, [n for n in map(_sn_nums, g) if n] if isinstance(g, list) else [])
     if amal == 'ol' and nums:
         return sardor_ol(joy, nums)
     if amal in ('toxta', 'davom'):   # kanal navbati; TashComp pauzasi — boshqar
@@ -10036,6 +10131,7 @@ TASHCO_BOLIMLAR = [   # (kalit, qisqa nom, mavzu nomi, TashkentComp mavzu id'si)
 ]
 TASHCO_NOM = {k: n for k, n, _, _ in TASHCO_BOLIMLAR}
 TASHCO_THREAD = {k: t for k, _, _, t in TASHCO_BOLIMLAR}
+TASHCO_QOLDA = {'aksessuar', 'periferiya', 'jihoz', 'foto'}   # hech chiqmagani avto-rejaga kirmaydi
 TASHCO_HAFTA = 7 * 86400        # bir e'lon — haftada ko'pi bilan bir marta
 TASHCO_AYLANMA_MAX = 20         # #4250: aylanmada kuniga ko'pi
 TASHCO_AYLANMA_ROYXAT = 200
@@ -10434,6 +10530,8 @@ def tashco_navbat(h, by_num=None):
             continue
         ts = float(h['log'].get(str(num), 0) or 0)
         if hozir - ts < TASHCO_HAFTA:
+            continue
+        if not ts and k in TASHCO_QOLDA:   # #4726: yangi aksessuar o'zi chiqmaydi — Sardorda «Yuborish» bosiladi
             continue
         out[k].append((ts, -int(num), str(num)))
     for v in out.values():
