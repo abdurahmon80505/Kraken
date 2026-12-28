@@ -4636,7 +4636,9 @@ def kanal_kor(num, yonalish=None, joy='kanal', almash=None, karta=None):
     else:
         yon = post_yonalish(elon, models, tanlangan=yonalish)
         gid = guruh_idsi(elon)
-        if gid and gid in (_ELON_CACHE.get('guruhlar') or {}):
+        if len(karta or []) > 1 and not kanal_msg_id(elon) and not _sn_guruh(_sn_elonlar(karta)[0]):
+            pass   # turli rang guruhlari bitta kartada — yuborilganda ham hammasi bitta to'plam posti
+        elif gid and gid in (_ELON_CACHE.get('guruhlar') or {}):
             g, azolar, models = guruh_ol(gid)
         elif kanal_msg_id(elon):
             post = str(elon.get('channel_message_id', '') or '').strip()
@@ -5122,6 +5124,12 @@ def _sn_guruh(elonlar):
     return gid if gid and gid in (_ELON_CACHE.get('guruhlar') or {}) else ''
 
 
+def _sn_yaroqli(elonlar):
+    """Yuborsa bo'ladi: hammasi sotuvda; rang guruhida sotilgan rang xalaqit bermaydi (postda «qolmadi»)."""
+    h = [elon_status(e) if e else '' for e in elonlar]
+    return bool(h) and 'active' in h and (set(h) == {'active'} or (set(h) == {'active', 'sold'} and bool(_sn_guruh(elonlar))))
+
+
 def _sn_post(nums):
     """Kanaldagi posti (jadval bo'yicha) — id yoki None."""
     elonlar, _ = _sn_elonlar(nums)
@@ -5163,7 +5171,7 @@ def _sn_qayta_yubor(num, eski):
 def _sn_karta_yubor(nums):
     """Bitta karta → kanal / guruh. (mid, xato). Kanalda bori qayta yuborilmaydi, o'chirilgani ham."""
     elonlar, models = _sn_elonlar(nums)
-    if not elonlar or any(not e or elon_status(e) != 'active' for e in elonlar):
+    if not _sn_yaroqli(elonlar):
         return None, "endi faol emas"
     karta = karta_top('kanal', nums, yangila=False)
     if not karta:
@@ -5400,7 +5408,7 @@ def _sn_kanal_tekshir(h, nums):
     if any(x.get('h') == 'y' and set(x['n']) & set(nums) for x in h['kn']):
         return 'hozir ketyapti'
     elonlar, _ = _sn_elonlar(nums)
-    if any(not e or elon_status(e) != 'active' for e in elonlar):
+    if not _sn_yaroqli(elonlar):
         return 'faol emas'
     return 'allaqachon chiqqan' if _sn_post(nums) else ''
 
@@ -10511,6 +10519,8 @@ def umumiy_nom(nomlar):
     qisqa = min(map(len, s))
     b = next((i for i in range(qisqa) if len({x[i] for x in s}) > 1), qisqa)
     o = next((i for i in range(qisqa - b) if len({x[-1 - i] for x in s}) > 1), qisqa - b)
+    if b > 1 and any(len(x) == b + o for x in s):   # «Pixel 6 Pro» va «Pixel 6» — «6 Pro / 6»
+        b -= 1
     if not b:
         return ''
     orta = list(dict.fromkeys(' '.join(x[b:len(x) - o]) for x in s))
