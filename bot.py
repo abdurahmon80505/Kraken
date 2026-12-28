@@ -4230,7 +4230,10 @@ def _guruh_nomi(g, azolar, models, lang='uz'):
     v = str((g or {}).get('nomUz' if lang == 'uz' else 'nomRu') or '').strip()
     if v or not azolar:
         return v
-    return elon_nomi(azolar[0], models.get(str(azolar[0].get('specId', '') or ''), {}), lang)
+    nom = lambda e: elon_nomi(e, models.get(str(e.get('specId', '') or ''), {}), lang)
+    if len(azolar) > 1 and not any(elon_turi(e, models) == 'phone' for e in azolar):   # «… — Oq» rangi sarlavhada qolmasin
+        return umumiy_nom([nom(e) for e in azolar]) or nom(azolar[0])
+    return nom(azolar[0])
 
 
 # 3435 (Owner 2026-11-10): rang guruhi posti — tepada guruh rasmi (katta, doim ko'rinadi) + har rang o'z <details> blokida
@@ -4627,7 +4630,7 @@ def kanal_kor(num, yonalish=None, joy='kanal', almash=None, karta=None):
     g, azolar = None, []
     if joy == 'tc':
         tashco_yukla()
-        kalit = tashco_bolim(elon) or tashco_avto(elon, models)
+        kalit = tashco_bolim(elon) or _tc_karta_bolim(_gnum(elon)) or tashco_avto(elon, models)
         yon = post_yonalish(elon, models, TASHCO_YON.get(kalit, 'pc'))
         azolar, models = _kor_azolar(_tc_tg_azolar(_TC_JOY['h'] or _tc_sukut(), num), models)
     else:
@@ -4647,7 +4650,7 @@ def kanal_kor(num, yonalish=None, joy='kanal', almash=None, karta=None):
 
     def yasa(al):
         if joy == 'tc' and len(azolar) > 1:
-            g2, az2, m2 = _guruh_ustiga({'nomUz': TASHCO_NOM.get(kalit, '')}, azolar, models, 'tc')
+            g2, az2, m2 = _guruh_ustiga(_tc_guruh_sarlavha(azolar, models, kalit), azolar, models, 'tc')
             return guruh_post_qur(g2, az2, m2, {}, rang_rasm=False, aralash=True, almash=al)
         if g:
             return guruh_post_qur(g, azolar, models, {}, almash=al)
@@ -5316,7 +5319,10 @@ def _sn_tc_kalit(num):
 
 def _tc_karta_bolim(num):
     """TashComp kartasida tanlangan bo'lim (kalit) — belgi qo'yilmagan karta Sardorda ko'ringan bo'limiga chiqadi (#4723)."""
-    for x in _KARTALAR['tc']['r']:
+    k = _KARTALAR['tc']
+    if not k['t'] and time.time() - k['u'] > 60:   # qayta yurgandan keyin — bo'lim avtoga tushib qolmasin
+        kartalar_yukla('tc', 60)
+    for x in k['r']:
         if int(num) in _karta_num(x):
             nom = str(x.get('kategoriya') or '').strip()
             return next((k for k, n in TASHCO_NOM.items() if n == nom), '')
@@ -5543,7 +5549,12 @@ def sardor_guruh(joy, guruhlar):
     hamma = [n for g in guruhlar for n in g]
     if not hamma or len(hamma) != len(set(hamma)) or len(hamma) > 60:
         return {'ok': False, 'xato': 'noto‘g‘ri guruh'}
-    if not tashco_yukla() or not kartalar_yukla(joy):
+    yuk = []
+    t = threading.Thread(target=lambda: yuk.append(kartalar_yukla(joy)), daemon=True)
+    t.start()
+    bor = tashco_yukla()
+    t.join(60)
+    if not bor or yuk != [True]:
         return {'ok': False, 'xato': 'holat yuklanmadi'}
     s = set(hamma)
     eski = [x for x in _KARTALAR[joy]['r'] if _karta_num(x) & s]
@@ -10491,6 +10502,28 @@ def _tc_tg_qoy(h, nums):
     h['tg'] = tg
 
 
+def umumiy_nom(nomlar):
+    """Guruh sarlavhasi: «Google Pixel 7 Pro / 7 / 7a uchun batareya». Umumiy boshi yo'q bo'lsa — ''."""
+    toza = list(dict.fromkeys(re.sub(r'(\s+—\s+[^—]*|\s*\([^()]*\))$', '', str(n or '').strip()) for n in nomlar if n))
+    if len(toza) < 2:
+        return toza[0] if toza else ''
+    s = [n.split() for n in toza]
+    qisqa = min(map(len, s))
+    b = next((i for i in range(qisqa) if len({x[i] for x in s}) > 1), qisqa)
+    o = next((i for i in range(qisqa - b) if len({x[-1 - i] for x in s}) > 1), qisqa - b)
+    if not b:
+        return ''
+    orta = list(dict.fromkeys(' '.join(x[b:len(x) - o]) for x in s))
+    nom = ' '.join(filter(None, [' '.join(s[0][:b]), ' / '.join(filter(None, orta)), ' '.join(s[0][len(s[0]) - o:])]))
+    return nom if len(nom) <= 230 else ' '.join(s[0][:b] + s[0][len(s[0]) - o:])
+
+
+def _tc_guruh_sarlavha(azolar, models, kalit):
+    nom = lambda til: umumiy_nom([elon_nomi(e, models.get(str(e.get('specId', '') or ''), {}), til) for e in azolar])
+    uz = nom('uz') or TASHCO_NOM.get(kalit, '')
+    return {'nomUz': uz, 'nomRu': nom('ru') or uz}
+
+
 def _tc_guruh_post(chat, thread, nums, kalit):
     """Bir nechta e'lon — mavzuga BITTA post (rang guruhi yasovchisi, har qatorda o'z nomi / narxi / havolasi). (mid, xato)."""
     azolar, models = [], {}
@@ -10502,7 +10535,7 @@ def _tc_guruh_post(chat, thread, nums, kalit):
     if not azolar:
         return None, "e'lonlar faol emas"
     try:
-        html = guruh_post_qur({'nomUz': TASHCO_NOM.get(kalit, '')}, azolar, models, {}, rang_rasm=False, aralash=True,
+        html = guruh_post_qur(_tc_guruh_sarlavha(azolar, models, kalit), azolar, models, {}, rang_rasm=False, aralash=True,
                               joy='tc')
     except Exception as ex:
         return None, f'post yasalmadi: {type(ex).__name__}'
