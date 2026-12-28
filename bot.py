@@ -5506,11 +5506,17 @@ def _sardor_karta_yop(joy, nums):
     return bool((r.json() or {}).get('ok'))
 
 
-def _sardor_karta_och(joy, nums, bolim=''):
-    """Bitta karta: berilganlar birga. '' yoki xato matni. Hech qayerga yuborilmaydi."""
-    if joy == 'kanal':
-        natija, xato, _ = kanal_karta_och(nums, birga=True)
-    else:
+def _sardor_karta_och(joy, guruhlar, bolim=None):
+    """Kartalar bitta so'rovda ochiladi (Netlify 25 s kutadi). '' yoki xato matni. Hech qayerga yuborilmaydi."""
+    royxat = []
+    for nums in guruhlar:
+        if joy == 'kanal':
+            r, otkazildi = kanal_karta_royxat(nums, birga=True)
+            if otkazildi or len(r) != 1:
+                return 'karta ochilmadi'
+            royxat.append(r[0])
+            continue
+        b = (bolim or {}).get(nums[0], '')
         juft = [elon_cache_get(str(n)) for n in nums]
         x = kanal_karta_qatori([e for e, _ in juft], next((m for _, m in juft if m), {}))
         x['num'] = nums
@@ -5519,16 +5525,16 @@ def _sardor_karta_och(joy, nums, bolim=''):
         x['izoh'] = ''
         if len(x['nomi']) > 200:
             x['nomi'] = x['nomi'].split(' + ')[0] + f' — {len(nums)} xil'
-        x['kategoriya'] = bolim
-        x['kam'] = [k for k in x['kam'] if k != 'matni uzun'] + ([] if bolim else ["toifa yo'q"])
-        r = req.post(SHEET_URL, data=json.dumps({'action': 'kartaOch', 'joy': 'tc', 'key': API_KEY, 'royxat': [x]}),
-                     headers={'Content-Type': 'text/plain'}, timeout=60)
-        d = r.json() or {}
-        natija, xato = d.get('natija') or [], '' if d.get('ok') else 'jadvalga yozilmadi'
-    if xato:
-        return xato
-    bor = [set(map(int, y.get('num') or [])) for y in natija if isinstance(y, dict) and y.get('karta')]
-    return '' if bor == [set(nums)] else 'karta ochilmadi'
+        x['kategoriya'] = b
+        x['kam'] = [k for k in x['kam'] if k != 'matni uzun'] + ([] if b else ["toifa yo'q"])
+        royxat.append(x)
+    r = req.post(SHEET_URL, data=json.dumps({'action': 'kartaOch', 'joy': joy, 'key': API_KEY, 'royxat': royxat}),
+                 headers={'Content-Type': 'text/plain'}, timeout=60)
+    d = r.json() or {}
+    if not d.get('ok'):
+        return 'jadvalga yozilmadi'
+    bor = {frozenset(map(int, y.get('num') or [])) for y in d.get('natija') or [] if isinstance(y, dict) and y.get('karta')}
+    return '' if bor == {frozenset(g) for g in guruhlar} else 'karta ochilmadi'
 
 
 def sardor_guruh(joy, guruhlar):
@@ -5567,19 +5573,15 @@ def sardor_guruh(joy, guruhlar):
     eski_g = [sorted(_karta_num(x)) for x in eski]
     xato = ''
     try:
-        xato = '' if _sardor_karta_yop(joy, hamma) else 'jadvalga yozilmadi'
-        for g in ([] if xato else guruhlar):
-            xato = _sardor_karta_och(joy, g, bolim.get(g[0], ''))
-            if xato:
-                break
+        xato = _sardor_karta_och(joy, guruhlar, bolim) if _sardor_karta_yop(joy, hamma) else 'jadvalga yozilmadi'
         if xato:   # yarim yo'lda qolmasin — avvalgi kartalar qaytariladi
             _sardor_karta_yop(joy, hamma)
-            for g in eski_g:
-                _sardor_karta_och(joy, g, bolim.get(g[0], ''))
+            _sardor_karta_och(joy, eski_g, bolim)
     except Exception as e:
         logger.error(f'sardor_guruh {joy}: {type(e).__name__}')   # URL / kalit logga tushmasin
         xato = xato or 'jadval javob bermadi — yangilab ko‘ring'
-    kartalar_yukla(joy)
+    _KARTALAR[joy]['t'] = 0   # eskirdi — keyingi o'qish varaqdan
+    _fonda(kartalar_yukla, joy)
     return {'ok': not xato, 'xato': xato}
 
 
