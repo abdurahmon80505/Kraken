@@ -264,7 +264,8 @@ bot.user_states.pop(555, None)
 SOROV.clear()
 bot.eski_klaviatura_olib_tashla(ADMIN, True)
 sm = sorov('sendMessage')
-sinov('ishga tushganda: jim (bildirishnomasiz) olinadi + o\'chiriladi', sm and sm[0].get('disable_notification') is True
+sinov('ishga tushganda chaqirilmaydi (#4730)', '_fonda(eski_klaviatura_olib_tashla' not in open(bot.__file__, encoding='utf8').read())
+sinov('jim=True: bildirishnomasiz olinadi + o\'chiriladi', sm and sm[0].get('disable_notification') is True
       and sorov('deleteMessage'), repr(SOROV)[:200])
 
 print('— 2. havola → mijozga tovar rasmi bilan, Owner\'ga nusxa')
