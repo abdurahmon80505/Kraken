@@ -157,6 +157,8 @@ _elon_navbat = concurrent.futures.ThreadPoolExecutor(max_workers=1, thread_name_
 ADMIN_ID = int(os.environ.get('ADMIN_ID', '1058186533'))
 # Owner 2026-12-23 (#4078): do'konning admin akkaunti (@nuqta_tech_admin) xaridi ham — sinov. Faqat «yozilmasin» uchun: admin huquqi BERMAYDI
 ADMIN_SINOV_IDS = frozenset({str(ADMIN_ID), '5635893914'})
+# Owner #4700 (2026-12-28): saytdagi admin panel va uning so'rovlari — do'kon akkauntiga ham. Xabarlar avvalgidek faqat ADMIN_ID ga
+ADMIN_IDLAR = frozenset(int(x) for x in ADMIN_SINOV_IDS)
 
 
 def _admin_mi(uid):
@@ -11384,7 +11386,7 @@ async def tashco_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         num = str(data.get('num', '') or '').strip()
         if not re.fullmatch(r'\d{1,6}', num):
@@ -11555,7 +11557,7 @@ async def tashco_toplam_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         nums = [str(n).strip() for n in (data.get('nums') or []) if re.fullmatch(r'\d{1,6}', str(n).strip())]
         nums = list(dict.fromkeys(nums))
@@ -11589,7 +11591,7 @@ async def tashco_toplam_holat_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         if not _TC_JOY.get('yuklandi'):
             await blok(tashco_yukla)
@@ -11615,7 +11617,7 @@ async def tashco_kor_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         nums = [str(n).strip() for n in (data.get('nums') or [])][:20]
 
@@ -11669,7 +11671,7 @@ async def tashco_namuna_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         num = str(data.get('num') or '').strip()
         if not re.fullmatch(r'\d{1,6}', num):
@@ -11687,7 +11689,7 @@ async def tashco_taxmin_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         nums = [str(n).strip() for n in (data.get('nums') or [])][:200]
         taxmin = {}
@@ -12367,7 +12369,7 @@ async def sotuv_kanal_endpoint(request):
         return web.json_response({'error': 'tana'}, status=400)
     import hmac
     kalit = str(data.get('key') or '')
-    admin = check_init_data(data.get('initData') or '') == ADMIN_ID or (
+    admin = check_init_data(data.get('initData') or '') in ADMIN_IDLAR or (
         bool(API_KEY) and bool(kalit) and hmac.compare_digest(kalit.encode(), API_KEY.encode()))
     if not admin:
         return web.json_response({'error': 'Faqat admin'}, status=401)
@@ -12387,7 +12389,7 @@ async def reroll_notify_endpoint(request):
         return web.json_response({'error': 'tana'}, status=400)
     import hmac
     kalit = str(data.get('key') or '')
-    admin = check_init_data(data.get('initData') or '') == ADMIN_ID or (
+    admin = check_init_data(data.get('initData') or '') in ADMIN_IDLAR or (
         bool(API_KEY) and bool(kalit) and hmac.compare_digest(kalit.encode(), API_KEY.encode()))
     if not admin:
         return web.json_response({'error': 'Faqat admin'}, status=401)
@@ -12575,7 +12577,7 @@ async def publish_endpoint(request):
         if not m:
             return web.json_response({'error': 'Nomer notogri'}, status=400)
         num = m.group(1)
-        if check_init_data(str(data.get('initData', '') or '')) != ADMIN_ID:
+        if check_init_data(str(data.get('initData', '') or '')) not in ADMIN_IDLAR:
             sabab = _publish_cheklov(num)
             if sabab:
                 return web.json_response({'error': sabab}, status=429)
@@ -12599,7 +12601,7 @@ def check_init_data(init_data, max_age=86400):
     try:
         if _VEB_TOK_RE.match(str(init_data or '')):
             u = veb_tok_tekshir(init_data)
-            return ADMIN_ID if u and u['id'] == ADMIN_ID else None
+            return u['id'] if u and u['id'] in ADMIN_IDLAR else None
         got = dict(urllib.parse.parse_qsl(init_data, keep_blank_values=True))
         h = got.pop('hash', '')
         if not h:
@@ -12646,7 +12648,7 @@ async def label_endpoint(request):
         uid = check_init_data(data.get('initData', ''))
         if not uid:
             return web.json_response({'error': 'Imzo notogri'}, status=401)
-        if uid != ADMIN_ID:
+        if uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Ruxsat yoq'}, status=403)
         b64 = data.get('png_base64', '')
         if not b64:
@@ -18479,7 +18481,7 @@ async def isbot_rasm_endpoint(request):
         order = _order_ol(data.get('order'))
         if not order:
             return web.json_response({'error': 'order'}, status=400)
-        if uid == ADMIN_ID and str(data.get('uid') or '').isdigit():
+        if uid in ADMIN_IDLAR and str(data.get('uid') or '').isdigit():
             uid = int(data['uid'])
         with _MIJOZ_LOCK:
             b = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == order), None)
@@ -18502,7 +18504,7 @@ async def admin_buyurtmalar_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         with _MIJOZ_LOCK:
             # 3466: admin sinov xaridi ro'yxatga KIRMAYDI (Owner 2026-11-13: «faqat 🧪 sinov xabari botga»)
@@ -18522,7 +18524,7 @@ async def admin_tikla_endpoint(request):
     Bor buyurtma qayta yozilmaydi (bor: true). Javob: {ok, bor, sotuv}."""
     try:
         d = await request.json()
-        if check_init_data(str(d.get('initData') or '')) != ADMIN_ID:
+        if check_init_data(str(d.get('initData') or '')) not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         mid, order, holat = str(d.get('uid') or '').strip(), _order_ol(d.get('order')), str(d.get('holat') or '')
         nums = [str(n) for n in (d.get('nums') or []) if str(n).isdigit()]
@@ -18570,7 +18572,7 @@ async def admin_buyurtma_endpoint(request):
             form = await request.post()
         except web.HTTPRequestEntityTooLarge:
             return web.json_response({'error': 'katta'}, status=413)
-        if check_init_data(str(form.get('initData') or '')) != ADMIN_ID:
+        if check_init_data(str(form.get('initData') or '')) not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         mid, order, amal = str(form.get('uid') or '').strip(), _order_ol(form.get('order')), str(form.get('amal') or '')
         # 5712: jim=1 (faqat «yop») — mijozga xabar ham, Store sotuv yozuvi ham yo'q (allaqachon yopilgan buyurtmani qayta yopish)
@@ -18947,7 +18949,7 @@ async def admin_buyurtma_tahrir_endpoint(request):
     Javob: {ok, store (Apps Script yozdimi), xabar ('tahrir' | 'yangi' | 'xato' | '-'), buyurtma}."""
     try:
         data = await request.json()
-        if check_init_data(str(data.get('initData') or '')) != ADMIN_ID:
+        if check_init_data(str(data.get('initData') or '')) not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         mid, order = str(data.get('uid') or '').strip(), _order_ol(data.get('order'))
         kirish = _tahrir_kirish(data.get('tovar'))
@@ -19084,7 +19086,7 @@ async def veb_admin_endpoint(request):
     """4436: brauzerdagi sayt — kirgan akkaunt (vebTok) Owner'mi. {ok, admin}. Tekshiruv faqat shu yerda (imzo + ADMIN_ID)."""
     try:
         data = await request.json()
-        return web.json_response({'ok': True, 'admin': check_init_data(str((data or {}).get('vebTok') or '')) == ADMIN_ID})
+        return web.json_response({'ok': True, 'admin': check_init_data(str((data or {}).get('vebTok') or '')) in ADMIN_IDLAR})
     except Exception as e:
         logger.error(f'veb_admin_endpoint: {type(e).__name__}')
         return web.json_response({'ok': False, 'admin': False})
@@ -19249,7 +19251,7 @@ async def elon_changed_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         elon = data.get('elon')
         if not isinstance(elon, dict):
@@ -19296,7 +19298,7 @@ async def kanal_post_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         num = str(data.get('num', '') or '').strip()
         if not re.fullmatch(r'\d{1,6}', num):
@@ -19344,7 +19346,7 @@ async def konkurs_qayta_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         kim = str(data.get('uid') or '').strip()
         if not re.fullmatch(r'\d{3,20}', kim):
@@ -19374,7 +19376,7 @@ async def kanal_toplam_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         nums = data.get('nums')
         if not isinstance(nums, list) or not 1 <= len(nums) <= 50:
@@ -19413,7 +19415,7 @@ async def kanal_karta_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         nums = data.get('nums')
         if not isinstance(nums, list) or not 1 <= len(nums) <= 50:
@@ -19451,7 +19453,7 @@ async def kanal_guruh_endpoint(request):
     try:
         data = await request.json()
         uid = check_init_data(data.get('initData', ''))
-        if not uid or uid != ADMIN_ID:
+        if not uid or uid not in ADMIN_IDLAR:
             return web.json_response({'error': 'Faqat admin'}, status=401)
         gid = str(data.get('id', '') or '').strip()
         if not re.fullmatch(r'[A-Za-z0-9_-]{1,20}', gid):
