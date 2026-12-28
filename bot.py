@@ -1004,7 +1004,7 @@ def _eski_tugmami(text):
 def eski_klaviatura_olib_tashla(chat_id, jim=False):
     """Eski reply-klaviatura (pastdagi tugmalar) ni yopadi: remove_keyboard faqat xabar bilan ketadi — qisqa xabar yuborilib,
     darhol o'chiriladi (chatda iz qolmaydi). Xato bo'lsa jim — asosiy javobga xalaqit bermaydi.
-    4266: jim=True — bildirishnomasiz (bot ishga tushganda Owner chatida qolib ketgan raqam tugmasini olish uchun)."""
+    4266: jim=True — bildirishnomasiz. #4730: ishga tushganda chaqirilmaydi — har yangilanishda «👇» chiqib yo'qolardi."""
     try:
         r = req.post(f'{TG_API}/sendMessage', json={'chat_id': chat_id, 'text': '👇', 'reply_markup': {'remove_keyboard': True},
                                                     **({'disable_notification': True} if jim else {})}, timeout=8)
@@ -19828,7 +19828,6 @@ async def main():
     # Servis uxlab qolmasin — har 10 daqiqada o'ziga so'rov
     asyncio.create_task(keep_alive())
     asyncio.create_task(mijoz_sync_loop())   # BUGUN227: Sheets dan yuklash + yozish navbati
-    _fonda(eski_klaviatura_olib_tashla, ADMIN_ID, True)   # 4266: Owner chatida qolgan «📱 Raqamni ulashish» — jim olinadi
     asyncio.create_task(buyurtma_xabar_loop())   # BUGUN295: adminga yetmagan buyurtma xabarlari (sayt zaxirasi ham)
     asyncio.create_task(chek_eslatma_loop())   # BUGUN305: 1 soat chek kelmasa — adminga bitta eslatma
     # 5518: ochiq_eslatma_loop o'chirildi — ro'yxat Owner'ga emas, oyda bir Boss'ga (amal 'ochiq'); qo'lda — /ochiq
