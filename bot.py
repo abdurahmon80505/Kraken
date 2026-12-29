@@ -15286,7 +15286,9 @@ def _sotuv_kanal_bitta(num):
         if not kanal_msg_id(yangi):
             return
         ok, xato = kanal_tahrir(int(num))
-        if not ok:
+        if not ok and 'not found' in str(xato).lower():   # Owner #4958: post kanaldan o'chirilgan — yangilanadigan narsa yo'q, xabar bermaydi
+            logger.info(f'sotuv_kanal_yangila №{num}: kanalda post yo\'q')
+        elif not ok:
             send_msg(admin_joy('post'), f"⚠️ №{num} sotildi, lekin kanal posti yangilanmadi: <code>{html_escape(str(xato))}</code>")
     except Exception as e:
         logger.error(f'sotuv_kanal_yangila №{num}: {type(e).__name__}')
