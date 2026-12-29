@@ -1401,6 +1401,11 @@ def elon_cache_get(num):
     with _elon_cache_lock:
         e = c['by_num'].get(str(num))
         models = c['models']
+    # Yangi qo'shilgan model xotirada yo'q — qayta yuklanadi (aks holda aksessuar «telefon» bo'lib qoladi, №2038); 60 s da bir marta
+    sid = str((e or {}).get('specId', '') or '')
+    if sid and models and sid not in models and time.time() - c['last_try'] > 60 and elon_cache_load():
+        with _elon_cache_lock:
+            e, models = c['by_num'].get(str(num), e), c['models']
     if e is not None and models:
         return e, models
     elon, md = fetch_elon_by_num(num)          # sekin yo'l — faqat xotirada yo'q bo'lsa
