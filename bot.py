@@ -18003,7 +18003,8 @@ async def buyurtma_endpoint(request):
             belgi('tayyorlash')
             if sinov:   # 3490: admin — faqat «🧪 SINOV» xabari (tugmasiz); yozuv / bron / mijoz xabari / Sheets — YO'Q
                 _BUYURTMA_KORILGAN[(uid, order)] = hozir
-                yetdi = await loop.run_in_executor(None, _admin_sinov_xabar, _SINOV_BOSH + tayyor['matn'])
+                # 'jim' — ishchi skripti sinovi (#4927): Owner'ga xabar ketmaydi; Owner o'zi sinasa — avvalgidek keladi
+                yetdi = True if data.get('jim') else await loop.run_in_executor(None, _admin_sinov_xabar, _SINOV_BOSH + tayyor['matn'])
                 belgi('admin xabari')
                 _buyurtma_vaqt_log(order, t0, bosq, sinov=True)
                 return web.json_response({'ok': True, 'sinov': True, 'xabar': yetdi})
