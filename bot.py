@@ -4476,7 +4476,7 @@ def _guruh_media_tur(tur, bolimlar, birlash):
 
 def guruh_media(rasmlar, bolimlar, birlash=True, tur=''):
     """Post tepasi. rasmlar — guruhning o'z rasmi (#nb= bilan) bo'lsa o'sha; bo'lmasa a'zolar rasmidan: 2–3 ta — birlashtirilgan
-    (old, keyin orqa), 4 ta — kollaj, 5+ — svayp (5 tasining old va orqasi); bir necha model — har rasmda har modeldan bittadan.
+    (old, keyin orqa), 4 ta — kollaj, 5 ta — svayp (old va orqasi), 6+ — svayp (har biridan bitta, 10 tagacha); bir necha model — har rasmda har modeldan bittadan.
     (HTML, rasm soni)."""
     juft, kollaj = [belgi_ajrat(u) for u in rasmlar], False
     if tur:
@@ -4486,12 +4486,12 @@ def guruh_media(rasmlar, bolimlar, birlash=True, tur=''):
         bol = [b for b in bol if b]
         r = [x for b in bol for x in b]
         qosh = lambda us: birlashtir(us, birlash)
-        if len(bol) > 1:
+        if 1 < len(bol) <= 4:   # birlashtirilgan rasmga 4 tagacha sig'adi — ko'pi svayp
             ranglar = [[(clean_color(e.get('color') or '').strip().lower(), rasm_joylari(e)[0][0]) for e, _ in a if rasm_joylari(e)]
                        for _, a in bolimlar]
             ranglar = [x for x in ranglar if x]
             asosiy = max(ranglar, key=len)
-            for i, (rang, _) in enumerate(asosiy[:5]):
+            for i, (rang, _) in enumerate(asosiy[:10]):
                 u = qosh([next((m for c, m in x if c == rang), x[i % len(x)][1]) for x in ranglar])
                 if not u:
                     juft = []
@@ -4504,7 +4504,8 @@ def guruh_media(rasmlar, bolimlar, birlash=True, tur=''):
         elif len(r) == 4:
             juft, kollaj = [x[0] for x in r], True
         if not juft:
-            juft = [y for x in r[:5] for y in x[:2]] if len(r) > 1 else r[0][:10] if r else []
+            # 6310: 5 tadan ko'p tovar — hech biri tushib qolmaydi, har biridan bittadan
+            juft = [x[0] for x in r] if len(r) > 5 else [y for x in r for y in x[:2]] if len(r) > 1 else r[0][:10] if r else []
     out, src = [], {}
     for u, belgi in juft:
         if u and u not in out:
