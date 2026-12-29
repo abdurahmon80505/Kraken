@@ -10787,9 +10787,8 @@ TASHCO_ORALIQ_SUKUT = 75        # daqiqa (Owner #4799)
 TASHCO_QAYTA = {'telefon': 5, 'aksessuar': 5}   # necha kunda qayta (6519, Owner #4799)
 TASHCO_QAYTA_MAX = 60
 # 5707: kanal posti forward qilinsa (albom / kollaj) TashComp'da rasm(lar) bo'lib, richtext va tugmalarsiz ketardi (4815 dan).
-# Endi kanal postining o'zi rich (richtext + tugmalar) — Owner 2026-12-23 #4048: TashComp'ga KANAL POSTI forward qilinadi;
-# kanalda yo'q bo'lsa — NUSXA guruhdagi post. O'chirish — TASHCO_KANAL_FORWARD=0.
-TASHCO_KANAL_FORWARD = os.environ.get('TASHCO_KANAL_FORWARD', '').strip() != '0'
+# 6310 (Owner #4968): TashComp — DOIM logotipli o'z posti (NUSXA guruhda yasaladi, Jasur o'shani forward qiladi); kanal posti
+# logotipsiz, shuning uchun u hech qachon forward qilinmaydi.
 TASHCO_YON = {'foto': 'camera', 'telefon': 'mobile', 'aksessuar': 'mobile'}   # bo'lim → kanal yo'nalishi (boshqasi — pc)
 # 3428 (Owner 2026-11-11 23:10): bot TashkentComp'ga qo'shilmaydi — e'lonni Jasur (foydalanuvchi akkaunti) yuboradi.
 #   Bot — «miya»: navbatdan bitta ISH qo'yadi (h['ish']); Jasur kompyuterdagi skript (BOSHQARUV/claude_userbot/tashco.mjs)
@@ -11012,22 +11011,8 @@ def tashco_bolim(elon):
     return v if v in TASHCO_NOM else ''
 
 
-def _tc_post_tanla(elon, kalit):
-    """Asosiy kanaldagi post (kanal, mid) — bo'limga mos yo'nalishdagisi, bo'lmasa birinchisi. Test rejimda — None."""
-    if not MAIN_KANALLAR:
-        return None
-    postlar = kanal_postlar(elon)
-    if not postlar:
-        return None
-    kerak = TASHCO_YON.get(kalit, 'pc')
-    for y, ch, mid in postlar:
-        if y == kerak:
-            return ch, mid
-    return postlar[0][1], postlar[0][2]
-
-
 def tashco_yubor(num, klonga=False, kalit=None):
-    """Bitta e'lon: kanal posti forward, yo'q bo'lsa — kanal posti yasovchisi bilan. (mid, 'f'|'b', kalit, xato).
+    """Bitta e'lon — logotipli post (_tc_rich). (mid, 'b', kalit, xato).
     klonga=True — faqat klon guruhga (sinov). kalit — bo'lim (3826: saytdan berilgan)."""
     elon, models = elon_cache_get(str(num))
     if not elon:
@@ -11075,19 +11060,7 @@ def _tc_rich(chat, thread, elon, models, kalit):
 
 
 def _tc_post_yubor(chat, thread, elon, models, kalit):
-    """4815: kanal posti bor — forward; yo'q — _tc_rich (kanal posti yasovchisi). (mid, 'f'|'b', xato).
-    Sukut — kanal posti (Owner 2026-12-23 #4048); TASHCO_KANAL_FORWARD=0 — har doim _tc_rich."""
-    post = _tc_post_tanla(elon, kalit) if TASHCO_KANAL_FORWARD else None
-    if not post:
-        mid, xato = _tc_rich(chat, thread, elon, models, kalit)
-        return mid, 'b', xato
-    j = {'chat_id': chat, 'from_chat_id': post[0], 'message_id': post[1]}
-    if thread:
-        j['message_thread_id'] = thread
-    r = _tg_j('forwardMessage', j)
-    if r.get('ok'):
-        return (r.get('result') or {}).get('message_id'), 'f', ''
-    logger.warning(f"tashco №{elon.get('num')}: forward bo'lmadi ({str(r.get('description') or '')[:120]}) — kanal_rich bilan")
+    """6310: doim logotipli o'z posti (_tc_rich) — kanal posti forward qilinmaydi. (mid, 'b', xato)."""
     mid, xato = _tc_rich(chat, thread, elon, models, kalit)
     return mid, 'b', xato
 
@@ -11765,7 +11738,7 @@ def _tc_keyin(saqla, keyin, chat=None):
 
 
 def tashco_sinov(chat, num=None):
-    """🧪 Klon guruhga: kanal posti bor bitta e'lon (forward) — TashkentComp'ga hech narsa ketmaydi."""
+    """🧪 Klon guruhga bitta e'lon (logotipli post) — TashkentComp'ga hech narsa ketmaydi."""
     h = _TC_JOY['h']
     by_num, _ = elon_cache_hammasi()
     if not tashco_klon_id():
@@ -11778,9 +11751,9 @@ def tashco_sinov(chat, num=None):
         nomzod = [x[2] for v in navbat.values() for x in v] or \
                  [n for n, e in sorted(by_num.items(), key=lambda x: -int(x[0]) if str(x[0]).isdigit() else 0)
                   if str(n).isdigit() and elon_status(e) == 'active'][:30]
-    n = next((n for n in nomzod if _tc_post_tanla(by_num.get(n), 'telefon')), None)
+    n = nomzod[0] if nomzod else None
     if not n:
-        natija = "🔁 kanal posti bor e'lon topilmadi"
+        natija = "🔁 faol e'lon topilmadi"
     else:
         mid, _u, kalit, xato = tashco_yubor(n, klonga=True)
         natija = f'🔁 №{n} → {TASHCO_NOM.get(kalit, kalit)} ✅' if mid else f'🔁 №{n}: ❌ {xato}'
@@ -11832,9 +11805,7 @@ def tashco_bir():
 # ── Jasur (foydalanuvchi akkaunti) — /tashco/jasur ──
 def tashco_ish_shakl(num, elon, kalit, post=None):
     """Jasurga beriladigan ish — qaysi postni qayerga forward qilish (Jasur matn yig'maydi). Yagona joy: tashco_ish_ber va
-    4806.3 ko'rinishi (/tashco_kor). post — (chat, mid); berilmasa kanal posti. Yo'q — None. Hech narsa yozmaydi."""
-    post = post or (_tc_post_tanla(elon, kalit) if TASHCO_KANAL_FORWARD and not _tc_tg_azolar(_TC_JOY['h'] or {}, num)
-                    else None)   # 5707; 4869: guruh — kanal posti emas, guruh posti
+    4806.3 ko'rinishi (/tashco_kor). post — NUSXA guruhdagi (chat, mid); yo'q — None. Hech narsa yozmaydi."""
     if not post:
         return None
     return {'num': int(num), 'nishon': TASHCO_NISHON, 'thread': TASHCO_THREAD[kalit], 'bolim': TASHCO_NOM[kalit],
@@ -11842,21 +11813,17 @@ def tashco_ish_shakl(num, elon, kalit, post=None):
 
 
 def _tc_ish_azolar(ish):
-    """6510: Sardor navbatidagi guruh kartasi — sotuvdagi a'zolari (bitta post bo'lib ketadi). [] — yakka e'lon yoki hammasi
-    kanalda bitta postda turibdi (o'sha post forward qilinadi)."""
+    """6510: Sardor navbatidagi guruh kartasi — sotuvdagi a'zolari (bitta post bo'lib ketadi). [] — yakka e'lon."""
     azo = []
     for n in dict.fromkeys(str(n) for n in ish.get('n') or []):
         e = elon_cache_get(n)[0]
         if e and elon_status(e) == 'active':
-            azo.append((n, e))
-    if len(azo) < 2:
-        return []
-    postlar = {str(e.get('channel_message_id', '') or '').strip() if kanal_msg_id(e) else '' for _, e in azo}
-    return [] if TASHCO_KANAL_FORWARD and MAIN_KANALLAR and len(postlar) == 1 and '' not in postlar else [n for n, _ in azo]
+            azo.append(n)
+    return azo if len(azo) > 1 else []
 
 
 def _tc_jasurga_post(elon, models, kalit, h, azo=None):
-    """4815: kanal posti yo'q e'lon — bot kanal posti yasovchisi bilan NUSXA guruhning bo'lim mavzusiga chiqaradi, Jasur
+    """4815, 6310: bot e'lonni logotipli post qilib NUSXA guruhning bo'lim mavzusiga chiqaradi, Jasur
     shuni TashComp'ga forward qiladi (tugmalar saqlanadi). ((chat, mid), '') yoki (None, xato)."""
     chat = tashco_klon_id()
     thread = int(((h.get('klon') or {}).get('m') or {}).get(kalit) or 0)
@@ -12467,7 +12434,7 @@ async def tashco_kor_endpoint(request):
 
 
 def tashco_namuna(num):
-    """4815: TashComp'ga ketadiganning o'zi (kanal posti forward, yo'q bo'lsa kanal_rich) — NUSXA (klon) guruhining o'sha
+    """4815: TashComp'ga ketadiganning o'zi (_tc_rich) — NUSXA (klon) guruhining o'sha
     bo'lim mavzusiga. TashComp'ning o'ziga hech qachon emas; ish berilmaydi, jadvalga yozilmaydi. (mid, kalit, xato)."""
     if not tashco_yukla():
         return None, '', 'holat yuklanmadi'

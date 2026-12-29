@@ -9,9 +9,6 @@ import time
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 import bot  # noqa: E402
 
-# 4815: kanal posti bor — forward; yo'q — kanal posti yasovchisi (kanal_rich) bilan, xuddi kanalga yuborgandek
-bot._tc_post_tanla = lambda el, k: None if (el or {}).get('postsiz') else ('@kanal', 900 + int(el['num']))
-
 bot._ELON_CACHE['turkumlar'] = [
     {'key': 'keyboard', 'labelUz': 'Klaviaturalar', 'type': 'accessory'},
     {'key': 'phone', 'labelUz': 'Smartfonlar', 'type': 'phone'},
@@ -103,17 +100,13 @@ bot._ELON_CACHE['by_num'] = {'15': by['15'], '12': by['12']}
 bot._ELON_CACHE['models'] = models
 bot._ELON_CACHE['time'] = time.time()
 bot._TC_JOY['h'] = bot._tc_sukut()
-# 5707: sukut — kanal posti bo'lsa ham richtext (sendRichMessage), forward emas
-assert not bot.TASHCO_KANAL_FORWARD
+# 6310 (Owner #4968): kanal posti bo'lsa ham logotipli o'z posti (sendRichMessage), forward emas
+by['15']['channel_message_id'] = 'mobile:a915'
 mid, usul, kalit, xato = bot.tashco_yubor('15')
 assert (mid, usul, kalit) == (77, 'b', 'aksessuar'), (mid, usul, kalit, xato)
 assert so_rov[-1][0] == 'sendRichMessage' and so_rov[-1][1]['message_thread_id'] == 917420, so_rov[-1]
-bot.TASHCO_KANAL_FORWARD = True   # eski yo'l (4815) — faqat sozlama bilan
-mid, usul, kalit, xato = bot.tashco_yubor('15')
-assert (mid, usul, kalit) == (77, 'f', 'aksessuar'), (mid, usul, kalit, xato)
 usl, j = so_rov[-1]
-assert usl == 'forwardMessage' and j['chat_id'] == '@TashkentComp' and j['message_thread_id'] == 917420, j
-assert (j['from_chat_id'], j['message_id']) == ('@kanal', 915), j
+assert j['chat_id'] == '@TashkentComp' and not any(x[0] == 'forwardMessage' for x in so_rov), so_rov
 assert not isinstance(j['chat_id'], bot.Joy)
 n = len(so_rov)
 assert bot.tashco_yubor('12')[0] is None and len(so_rov) == n, 'sotilgan — yuborilmaydi'
@@ -144,7 +137,7 @@ bot.tashco_bir()
 assert 'navbatida' in bot._TC_JOY['izoh'], 'navbatda ish bor — ikkinchisi qo\'yilmasin'
 v = bot.tashco_ish_ber()['ish']
 assert v['num'] == 15 and v['nishon'] == '@TashkentComp' and v['thread'] == 917420 and v['usul'] == 'f', v
-assert (v['kanal'], v['kanal_mid']) == ('@kanal', 915) and 'matn' not in v and 'rasmlar' not in v, v
+assert (v['kanal'], v['kanal_mid']) == (bot.tashco_klon_id(), 77) and 'matn' not in v and 'rasmlar' not in v, v
 assert bot.tashco_ish_ber()['ish'] is None, 'bitta ish ikki marta berilmasin'
 assert not bot.tashco_natija('99', 5, 'b')['ok'], 'boshqa raqam natijasi qabul qilinmasin'
 bot.tashco_natija('15', 501, 'b')

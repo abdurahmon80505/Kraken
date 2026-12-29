@@ -127,6 +127,28 @@ bot.sardor_amal({'amal': 'rasmturi', 'num': [7], 'tur': 'bitta'})
 teng('saqlab-o‘qishda qoladi', bot._tc_tozala(json.loads(json.dumps(bot._TC_JOY['h'])))['rt']['kanal'].get('7'), 'bitta')
 logo = lambda n, joy: [i for i, u in enumerate(re.findall(r'<img src="([^"]*)"', bot.guruh_post_qur({'nomUz': 'X'}, L(*n), {}, {}, joy=joy) if len(n) > 1 else bot.kanal_rich(ELON[str(n[0])], {}, joy=joy)[0])) if 'avatar' in u]
 teng('logotip: TashComp — faqat 1-rasm, kanal — yo‘q (Owner #4968)', [logo(n, j) for n in ([7], [1, 2, 3]) for j in ('tc', 'kanal')], [[0], [], [0], []])
+# kanal posti bor tovar ham TashComp'ga logotipli o'z posti bilan ketadi — kanal posti forward qilinmaydi (Owner #4968)
+TG = []
+bot.MAIN_KANALLAR = bot.MAIN_KANALLAR or {'mobile': '@kanal_sinov'}
+bot.req._asl.post = lambda url, **kw: TG.append((url.rsplit('/', 1)[-1], kw.get('json'))) or type('R', (), {'json': lambda s: {'ok': True, 'result': {'message_id': 88}}})()
+bot._tg_j = lambda usul, j: TG.append((usul, j)) or {'ok': True, 'result': {'message_id': 99}}
+
+
+def tc_ish(nums):
+    TG.clear()
+    h = bot._TC_JOY['h'] = bot._tc_sukut()
+    h['klon'] = {'id': -100123, 'm': {'aksessuar': 5}}
+    h['ish'] = {'num': nums[0], 'k': 'aksessuar', 'holat': 'kut', 'ts': int(time.time()), 't': int(time.time()), **({'n': nums} if len(nums) > 1 else {})}
+    for n in nums:
+        ELON[str(n)]['channel_message_id'] = 'mobile:a915'
+    v = bot.tashco_ish_ber()['ish'] or {}
+    rasm = re.findall(r'<img src="([^"]*)"', json.dumps(TG[0][1]).replace('\\"', '"')) if TG else []
+    media = json.dumps((TG[0][1].get('rich_message') or {}).get('media') or '') if TG else ''
+    return [u for u, _ in TG], (v.get('kanal'), v.get('kanal_mid')), 'avatar' in (rasm[0] if rasm else media)
+
+
+teng('TashComp: kanal posti bor yakka tovar — logotipli nusxa', tc_ish([7]), (['sendRichMessage'], (-100123, 88), True))
+teng('TashComp: kanalda bitta postdagi guruh — logotipli nusxa', tc_ish([1, 2, 3]), (['sendRichMessage'], (-100123, 88), True))
 teng('holat yozildi', bool(SAQLA))
 print(f"✅ hammasi to'g'ri (b6310)" if not xato else f'❌ {xato} xato')
 sys.exit(bool(xato))
