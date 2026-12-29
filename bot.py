@@ -2321,7 +2321,7 @@ def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=Fals
     elif old and old != price:
         narx = f'<s>{html_escape(old)}$</s> {html_escape(price)}$'
     else:
-        narx = f'{html_escape(price)}$'
+        narx = html_escape(_arenda_narx(elon)) or f'{html_escape(price)}$'
     # 3200 / 3247 (Owner): narx — bullet, butun qatori qalin; qoldiq («📦 N dona bor») — tagida oddiy paragraf
     narx = f'{e("money")} Narxi / Цена: {narx}'
     soni = soni_qatori(elon)
@@ -3700,7 +3700,7 @@ def build_toplam_html(items, models_by_id, kollaj=False, birlash=True):
             if elon_status(e) == 'sold':
                 narx = '<s>' + (price + '$' if price else '') + '</s> ' + ('Qolmadi' if kop_donali(e) else 'Sotildi')
             else:
-                narx = f'<b>{price}$</b>' if price else ''
+                narx = f"<b>{html_escape(_arenda_narx(e)) or price + '$'}</b>" if price else ''
             qold = soni_qatori(e)
             emoji = tur_belgisi(e, models_by_id)[1]   # 3422: aksessuar — o'z turi emojisi
             qatorlar.append(f'{emoji} №{num} {nom} — {narx}' + (f' · {qold.split(" / ")[0]}' if qold else ''))
@@ -6473,7 +6473,7 @@ def build_olx_text(item, models_by_id):
     elif old and old != price:
         lines.append(f"Цена/Narxi: ~~{old}$~~ {price}$")
     else:
-        lines.append(f"Цена/Narxi: {price}$")
+        lines.append(f"Цена/Narxi: {_arenda_narx(item) or price + '$'}")
     lines.append("")
     lines.append("---")
     lines.append("")
@@ -10356,7 +10356,7 @@ def inline_natija(elon, models):
     narx = str(elon.get('price', '') or '').replace('.0', '')
     cycle = str(elon.get('cycle', '') or '').replace('.0', '')
     cond_uz, _cond_ru, _emoji = holati_matni(elon.get('condition', 'used') or 'used', cycle)
-    izoh = ' · '.join(x for x in ((f'{narx}$' if narx else ''), cond_uz, f'№{num}') if x)
+    izoh = ' · '.join(x for x in (_arenda_narx(elon) or (f'{narx}$' if narx else ''), cond_uz, f'№{num}') if x)
     src = {u: f'tg://photo?id=r{i}' for i, u in enumerate(rasmlar)}
     return {
         'type': 'article',
@@ -13025,7 +13025,7 @@ def send_elon_card(chat_id, num):
     if holat == 'sold':
         qatorlar.append("❗️ <b>QOLMADI / НЕТ В НАЛИЧИИ</b>" if tugadi_matni(elon) == 'QOLMADI' else "❗️ <b>SOTILDI / ПРОДАНО</b>")
     else:
-        qatorlar.append(f"💰 <b>{narx}$</b>")
+        qatorlar.append(f"💰 <b>{html_escape(_arenda_narx(elon)) or narx + '$'}</b>")
         if soni_qatori(elon):
             qatorlar.append(soni_qatori(elon))   # B13: «📦 5 dona bor / 5 шт.»
     matn = "\n".join(qatorlar)
@@ -13589,6 +13589,8 @@ def _bron_tikla_ochiq():
 def _bron_qoy(num, uid, order):
     if _admin_mi(uid):   # 3490: admin sinovi — tovar band qilinmaydi
         return
+    if _arenda_elon(_ELON_CACHE['by_num'].get(str(num))):   # 6515: ijara — boshqa kunlari boshqa mijozga ochiq
+        return
     _BRON[str(num)] = {'uid': uid, 'order': order, 'ts': time.time()}
     _bron_saqlash()
 
@@ -14149,6 +14151,47 @@ def _buyurtma_soni(elon, sonlar, ranglar=None):
 # ══ BUGUN287: kelishilgan narx — admin savatni ulashishdan oldin narxni tushirsa, narx FAQAT shu havolaga (Store'dagi
 # SavatHavolalar.narxlar) yoziladi. Sayt botga faqat havola KODINI yuboradi (narx emas) — bot narxni Apps Script'dan o'zi oladi
 # (API_KEY bilan). Haqiqiy narx = min(kelishilgan, Store'dagi hozirgi narx); chegirma = Store − haqiqiy (1 donaga).
+# ══ 6515 (Owner #4658): IJARA — arenda e'loni (jadvalda `arenda` ustuni) sotilmaydi, kunlab beriladi. Kunlar va summa FAQAT Owner
+# havolasidan (savatOl → arenda {num, dan, gacha, kun, som, usd, qosh}); buyurtmada — joy['arenda']. Summa so'mda aniq: kurs
+# o'zgarsa ham o'sha. usd — taxminiy (eski $ yo'llari uchun). Ijara — bron ham, sotuv ham emas.
+def _arenda_elon(e):
+    return bool(str((e or {}).get('arenda') or '').strip())
+
+
+def _arenda_narx(e, til='uz'):
+    """Arenda e'loni → «kuniga 130 000 so'm» | '' (oddiy e'lon)."""
+    a = (e or {}).get('arenda')
+    try:
+        n = int((json.loads(a) if isinstance(a, str) else a)['kun'])
+    except Exception:
+        return ''
+    return f"{_som_s(n)} сум в день" if til == 'ru' else f"kuniga {_som_s(n)} so'm"
+
+
+def _som_s(n):
+    return f'{int(n):,}'.replace(',', ' ')
+
+
+def _arenda_ol(a):
+    """Havola / yozuvdagi ijara — yaroqli bo'lsa o'zi, aks holda None."""
+    try:
+        return a if (str(a['num']) and int(a['kun']) > 0 and a['dan'] and a['gacha'] and float(a['som']) >= 0
+                     and float(a['usd']) >= 0) else None
+    except Exception:
+        return None
+
+
+def _arenda_sana(a, til='uz'):
+    """«01.01.2027 – 03.01.2027 · 3 kun»."""
+    d = ['.'.join(reversed(str(a[k]).split('-'))) for k in ('dan', 'gacha')]
+    kun = {'uz': 'kun', 'ru': 'дн.'}.get(til, 'kun / дн.')
+    return (d[0] if d[0] == d[1] else f'{d[0]} – {d[1]}') + f" · {int(a['kun'])} {kun}"
+
+
+def _arenda_qosh(a, til='uz'):
+    return ', '.join(str((q.get('ru') if til == 'ru' else '') or q.get('uz') or '') for q in (a.get('qosh') or []) if isinstance(q, dict))
+
+
 def _savat_kel_narxlar(kodlar):
     """kodlar — havola kodlari (≤3). Qaytaradi ({num: kelishilgan $}, ogoh): ogoh — havola o'qilmadi / muddati o'tgan (narx
     Store'dagicha qoladi, admin xabarida ko'rinadi). 3301: kel['_tarkib'] — {num: [(rang, dona)]} havola tarkibi (_havola_tenglash);
@@ -14159,6 +14202,8 @@ def _savat_kel_narxlar(kodlar):
         if not (r and r.get('ok')):
             ogoh = True
             continue
+        if _arenda_ol(r.get('arenda')) and '_arenda' not in kel:   # 6515
+            kel['_arenda'] = r['arenda']
         for n, v in (r.get('narxlar') or {}).items():
             try:
                 x = float((v or {}).get('narx'))
@@ -14320,6 +14365,10 @@ def _kel_narx(elon, kel):
     3740: ustama havola (kel['_ustama'] — yaratilganda Store'dan yuqori edi) — narx o'sha, chegirma 0."""
     asl = _narx_son(elon)
     num = str(elon.get('num', ''))
+    ar = (kel or {}).get('_arenda')
+    if ar and str(ar['num']) == num:   # 6515: ijara — chegirma tushunchasi yo'q; 0 so'm — sovg'a
+        u = round(float(ar['usd']), 2)
+        return u, (asl or 1 if u == 0 else 0)
     k = (kel or {}).get(num)
     if asl is not None and k is not None and k >= 0 and num in ((kel or {}).get('_ustama') or ()):
         return round(k, 2), max(0, round(asl - k, 2))
@@ -14406,6 +14455,13 @@ def _buyurtma_matn(uid, elon, model, order, ism, tel, joy, kurs, qolgan=(), sonl
     # so'm — 1 000 gacha yaxlit (to'lov sahifasidagi summa bilan bir xil bo'lsin: mijoz ko'rgan = admin ko'rgan)
     som = (f"{int(round(usd * kurs / 1000.0)) * 1000:,}".replace(',', ' ') + " so'm") if (usd is not None and kurs) else '—'
     kurs_s = f'{kurs:,}'.replace(',', ' ')
+    ar = (kel or {}).get('_arenda')   # 6515: so'm aniq — to'lov sahifasidagi bilan bir xil
+    if ar and str(ar['num']) not in [str(e.get('num', '')) for e, _ in qatorlar]:
+        ar = None
+    if ar and usd is not None:
+        som = _chek_summa_s({'jami': usd, 'joy': {'kurs': kurs, 'arenda': ar}})
+    ar_s = (f"📅 <b>Ijara: {html_escape(_arenda_sana(ar))}</b> — {_som_s(ar['som'])} so'm\n"
+            + (f"➕ {html_escape(_arenda_qosh(ar))}\n" if ar.get('qosh') else '')) if ar else ''
     def _dona(n, d, c=0):   # «35$ × 2 = 70$» · bitta bo'lsa «35$» · BUGUN287: kelishilgan bo'lsa « 🎟 (Store 50$)»
         if n is None:
             return '—'
@@ -14439,9 +14495,9 @@ def _buyurtma_matn(uid, elon, model, order, ism, tel, joy, kurs, qolgan=(), sonl
     else:
         holat_s = ("⏳ <b>To'lov kutilmoqda</b> — chek hali kelmagan. Mijoz chekni o'zi yuboradi; "
                    "kelmasa — telefon qiling.\n")
-    return (("🎁 <b>Sovg'a — yangi buyurtma</b>" if sovga else "🛒 <b>Yangi buyurtma</b>") + f" №{html_escape(order)}\n\n"
-            + tovar +
-            ("💵 🎁 <b>Sovg'a — 0$</b>\n" if sovga else f"💵 {jami_s}{html_escape(narx)} ≈ {html_escape(som)} (kurs {kurs_s})\n")
+    return (("🎁 <b>Sovg'a — yangi buyurtma</b>" if sovga else "📅 <b>Yangi ijara</b>" if ar else "🛒 <b>Yangi buyurtma</b>")
+            + f" №{html_escape(order)}\n\n" + tovar + ar_s +
+            ("💵 🎁 <b>Sovg'a — 0$</b>\n" if sovga else f"💵 {jami_s}<b>{html_escape(som)}</b>\n" if ar else f"💵 {jami_s}{html_escape(narx)} ≈ {html_escape(som)} (kurs {kurs_s})\n")
             + (f"🎟 <b>Konkurs vaucheri −{_vch_c:g}$</b>\n" if _vch_c > 0 else '')
             + (f"🎟 <b>Admin chegirmasi: −{round(cheg_jami - _vch_c, 2):g}$</b> (kelishilgan narx, havoladan)\n"
                if cheg_jami - _vch_c > 0.001 else '')
@@ -14969,6 +15025,9 @@ def _mijozga_ketgan_adminga(chat_id, uid, order, natija, nusxa, reply_id=None):
                                **({'entities': r['entities']} if r.get('entities') else {}), **km}, urinish=2)
 
 
+_IJARA_OGOH = set()
+
+
 def _sotuv_sheet_yoz(uid, b):
     """BUGUN275: tasdiqlangan buyurtma → Store (Sotuvlar varag'i + e'lon «sotildi»). Store'da (order, num) bo'yicha bir marta
     yoziladi — qayta chaqirish xavfsiz (admin tugmani qayta bossa shu qayta urinish). nik — buyurtma paytidagi username,
@@ -14992,6 +15051,10 @@ def _sotuv_sheet_yoz(uid, b):
         if not (r and r.get('ok')):   # BUGUN295: №SP34PV — Store yozgan, javob kechikkan; 2-urinish xavfsiz (takror yozilmaydi)
             time.sleep(3)
             r = _kk_sheet('sotuvYoz', timeout=60, data=data)
+        # 6515: puli kelgan ijaraning kuni bo'shab, boshqaga ketgan — Owner bilsin (bir marta)
+        if any(x.get('holat') == 'bekor' for x in ((r or {}).get('ijara') or [])) and b.get('order') not in _IJARA_OGOH:
+            _IJARA_OGOH.add(b.get('order'))
+            _kk_tg('sendMessage', {'chat_id': ADMIN_ID, 'text': f"⚠️ №{b.get('order')}: ijara kunlari band — boshqa mijozda"}, urinish=2)
         return bool(r and r.get('ok'))
     except Exception as e:
         logger.error(f'sotuv_sheet_yoz: {type(e).__name__}')
@@ -15674,6 +15737,10 @@ def _chek_summa(b):
         kurs = 0
     if not 1000 <= kurs <= 100000:
         return usd, None, None
+    ar = _arenda_ol((b.get('joy') or {}).get('arenda'))
+    if ar:   # 6515: ijara so'mi aniq; qolgani (oddiy tovar, yetkazish) — odatdagidek
+        qoldi = round(usd - float(ar['usd']), 2)
+        return usd, max(0, int(round(float(ar['som']))) + int(-(-(qoldi * kurs) // 1000)) * 1000), kurs
     # 4863 S8: sayt bilan BIR XIL — yuqoriga (Math.ceil): 11$ x 12 650 = 139 150 -> 140 000 (round 139 000 berardi)
     return usd, int(-(-(usd * kurs) // 1000)) * 1000, kurs
 
@@ -15682,7 +15749,15 @@ def _chek_summa_s(b):
     usd, som, _ = _chek_summa(b)
     if usd is None:
         return '—'
+    if som and _arenda_ol((b.get('joy') or {}).get('arenda')):   # 6515
+        return f"{_som_s(som)} so'm"
     return f'{usd:g}$' + (f" ≈ {som:,}".replace(',', ' ') + " so'm" if som else '')
+
+
+def _arenda_javob(b):
+    """6515: saytga — ijara (kunlar, qo'shimcha) va jami aniq so'm; oddiy buyurtmada — bo'sh."""
+    a = _arenda_ol((b.get('joy') or {}).get('arenda'))
+    return {'arenda': a, 'som': _chek_summa(b)[1]} if a else {}
 
 
 def _chek_tolov_url(b):
@@ -15704,8 +15779,15 @@ def _chek_admin_tugma():
 
 def _chek_tovar_qator(b):
     qat = ''
+    ar = _arenda_ol((b.get('joy') or {}).get('arenda'))
     for i, x in enumerate(b.get('tovar') or [], 1):
         soni = x.get('soni') or 1
+        if ar and str(ar['num']) == str(x.get('num')) and x.get('narx') != 0:   # 6515
+            til = b.get('til')
+            q = _arenda_qosh(ar, til)
+            qat += (f"{i}. {html_escape(x.get('nom') or '—')} · {_som_s(ar['som'])} so'm\n📅 {html_escape(_arenda_sana(ar, til))}\n"
+                    + (f"➕ {html_escape(q)}\n" if q else ''))
+            continue
         narx = '' if x.get('narx') is None else ' · 🎁' if x['narx'] == 0 else f" · {round(x['narx'] * soni, 2):g}$"
         qat += f"{i}. {html_escape(x.get('nom') or '—')}{f' × {soni}' if soni > 1 else ''}{narx}\n"
     if b.get('yetkazish'):   # 3312
@@ -17068,7 +17150,7 @@ def _savat_matn(tovarlar, til):
     nom = str((e.get('name') if ru else '') or e.get('nameUz') or e.get('name') or '').strip()
     narx = str(e.get('price', '') or '').replace('.0', '')
     q = ['🛒 <b>' + ('В вашей корзине остался товар' if ru else 'Savatingizda tovar qoldi') + '</b>',
-         f"📦 {html_escape(nom[:80]) or '№' + n}" + (f" — ${html_escape(narx)}" if narx else '')]
+         f"📦 {html_escape(nom[:80]) or '№' + n}" + (f" — {html_escape(_arenda_narx(e, til)) or '$' + html_escape(narx)}" if narx else '')]
     if len(tovarlar) > 1:
         q.append(f"+ {len(tovarlar) - 1} " + ('товар' if ru else 'ta tovar'))
     klava = {'inline_keyboard': [[{'text': '🛒 ' + ('Вернуться в корзину' if ru else 'Savatga qaytish'),
@@ -17474,6 +17556,10 @@ def _buyurtma_tayyor_yozuvdan(uid, b):
     if joy.get('savat'):
         kel, kel_ogoh = _savat_kel_narxlar([str(k) for k in joy['savat']][:3])
         num, qolgan, sonlar, ranglar = _havola_tenglash(num, qolgan, sonlar, ranglar, kel)
+    if _arenda_ol(joy.get('arenda')):   # 6515: yozuvdagisi ustun (admin summani o'zgartirgan bo'lishi mumkin)
+        kel = dict(kel, _arenda=joy['arenda'])
+    elif kel.get('_arenda'):
+        joy['arenda'] = kel['_arenda']
     if joy.get('vaucher'):   # 3637: sayt zaxirasidan / qayta yasash — vaucher ham (Apps Script shu buyurtmaga bir marta yozadi)
         kel = _vkod_qoy(uid, b.get('order'), joy, num, qolgan, sonlar, ranglar, kel)
     try:
@@ -17830,6 +17916,12 @@ async def buyurtma_endpoint(request):
             if savat_kodlar:
                 kel, kel_ogoh = await loop.run_in_executor(None, _savat_kel_narxlar, savat_kodlar)
                 num, qolgan_nums, sonlar, ranglar = await loop.run_in_executor(None, _havola_tenglash, num, qolgan_nums, sonlar, ranglar, kel)
+            # 6515: ijara — faqat Owner havolasi bilan (kun va summa undan). Havola o'qilmasa — 503: sayt qayta uradi, zaxirasi Store'da
+            if kel.get('_arenda'):
+                joy['arenda'] = kel['_arenda']
+            ijara_nums = [n for n in [num] + list(qolgan_nums) if _arenda_elon((_ELON_CACHE['by_num'].get(str(n))))]
+            if any(str(n) != str((kel.get('_arenda') or {}).get('num')) for n in ijara_nums):
+                return web.json_response({'error': 'havola' if kel_ogoh else 'arenda'}, status=503 if kel_ogoh else 409)
             if vaucher == VAUCHER_KOD:   # 3638: konkurs vaucheri — bot o'zi tekshiradi (muddat, bir marta, smartfon)
                 kel = await loop.run_in_executor(None, _vaucher_qoy, uid, num, qolgan_nums, sonlar, ranglar, kel)
             elif joy.get('vaucher'):   # 3637: shaxsiy vaucher kodi (havola / konkurs ishtirokchisi) — Apps Script'dan
@@ -18305,6 +18397,9 @@ def _mijoz_buyurtma_yoz(uid, order, num, qolgan_nums, ism, tel, joy, til='', son
             m = _mijoz_ochiq(uid)
             bor = next((b for b in m['buyurtma'] if b.get('order') == order), None)
             if bor:
+                if (joy or {}).get('arenda') and not (bor.get('joy') or {}).get('arenda'):   # 6515
+                    bor['joy'] = dict(bor.get('joy') or {}, arenda=joy['arenda'])
+                    _mijoz_saqlash()
                 if sinov and not bor.get('sinov'):   # 3394: zaxiradan oldin kelgan bo'lsa ham — sinov belgisi
                     bor['sinov'] = True
                     _mijoz_saqlash()
@@ -18358,6 +18453,7 @@ async def mijoz_holat_endpoint(request):
                          'yetkaz': _yetkaz_javob(b),   # 3288: isbot · qabul · sharh
                          'yozolmaydi': bool((b.get('yetkaz') or {}).get('yoz')),   # 4895: bot mijozga yoza olmagan
                          'yetkazish': b.get('yetkazish') or 0, 'jonatildi': bool(b.get('jonatildi')),   # 3312
+                         **_arenda_javob(b),
                          'tovar': [{'num': x.get('num'), 'nom': x.get('nom'), 'narx': x.get('narx'), 'soni': x.get('soni') or 1}
                                    for x in (b.get('tovar') or [])]}
                         for b in m['buyurtma']]
@@ -19421,6 +19517,7 @@ def _admin_buyurtma_dict(u, b):
             'tolov': 'naqd' if _naqdmi(b) else '',   # 3420
             'yetkazish': b.get('yetkazish') or 0, 'jonatildi': bool(b.get('jonatildi')),   # 3312
             'arxiv': int(b.get('arxiv') or 0),   # 4437: admin «Arxiv»ga olgan vaqt (0 — yo'q)
+            **_arenda_javob(b),
             'sinov': bool(b.get('sinov')),   # 3394: 🧪 SINOV — saytda belgi, sanoqqa kirmaydi
             'joy': _admin_joy(b), 'foto': b.get('foto') or '',   # 3851: manzil (BTS / EMU matni, Yandex nuqta) · mijoz rasmi
             'tovar': [{'num': x.get('num'), 'nom': x.get('nom'), 'narx': x.get('narx'), 'soni': x.get('soni') or 1,
@@ -19512,6 +19609,17 @@ def _tahrir_qoy(uid, order, nusxa, tovar, yetk=None):
                 b[k] = v
             else:
                 b.pop(k, None)
+        ar = _arenda_ol((b.get('joy') or {}).get('arenda'))
+        if ar:   # 6515: ijara $ narxi o'zgardi — so'mi ham; tovar olib tashlandi — ijara bekor (arenda: None → Apps Script)
+            x = next((x for x in tovar if str(x['num']) == str(ar['num'])), None)
+            if not x:
+                b['joy'] = dict(b['joy'], arenda=None)
+            else:
+                x['soni'] = 1
+                x.pop('chegirma', None)
+                if abs(x['narx'] - float(ar['usd'])) > 0.001:
+                    k = float(b['joy'].get('kurs') or 0)
+                    b['joy'] = dict(b['joy'], arenda=dict(ar, usd=x['narx'], som=int(-(-(x['narx'] * k) // 1000)) * 1000))
         t = sum(x['narx'] * x['soni'] for x in tovar)
         b['jami'] = round(t - min(float(b.get('vch') or 0), t) + y, 2)   # 3637: vaucher tahrirdan keyin ham ayiriladi
         if tovar and b['jami'] == 0:   # 3633: admin narxni 0 qildi — sovg'a (🎁 sarlavha, mijozga to'lov tugmasiz chek)
@@ -19568,6 +19676,11 @@ def _tahrir_bolak(b):
     if b.get('vch'):   # 3637
         q += [(f"🎟 Vaucher −{float(b['vch']):g}$", True, ''), ('\n', False, '')]
     _, som, kurs = _chek_summa(b)
+    ar = _arenda_ol((b.get('joy') or {}).get('arenda'))
+    if ar:   # 6515
+        q += [(f"📅 Ijara: {_arenda_sana(ar)}", True, ''), (f' · {_arenda_qosh(ar)}\n' if ar.get('qosh') else '\n', False, ''),
+              (f'💵 Jami {_chek_summa_s(b)}', False, '')]
+        return q
     q.append((f"💵 Jami {b.get('jami') or 0:g}$" + (f" ≈ {som:,} so'm (kurs {kurs:,})".replace(',', ' ') if som else ''), False, ''))
     if cheg_jami > 0:
         q += [('\n', False, ''), (f"🎟 Admin chegirmasi: −{round(cheg_jami, 2):g}$", True, '')]
