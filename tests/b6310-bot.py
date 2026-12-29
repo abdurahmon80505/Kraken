@@ -115,6 +115,11 @@ def tepa(n, tur, joy='kanal'):
     return h.count('<tg-collage>'), h.count('<img')
 teng('3 rang: o‘zi / kollaj / svayp / bitta', [tepa([1, 2, 3], x) for x in ('', 'kollaj', 'svayp', 'bitta')], [(0, 2), (1, 4), (0, 6), (0, 1)])
 teng('yakka: o‘zi / kollaj / svayp / bitta', [tepa([7], x) for x in ('', 'kollaj', 'svayp', 'bitta')], [(0, 2), (1, 2), (0, 2), (0, 1)])
+KOP = [e(100 + i, f'Tovar {i}', '') for i in range(12)]
+def kop(n):
+    h = bot.guruh_post_qur({'nomUz': 'X'}, KOP[:n], {}, {}, joy='tc', aralash=True)
+    return h[:h.index('<p>')].count('<tg-collage>'), h[:h.index('<p>')].count('<img')
+teng('sukut 3 / 4 / 5 / 6 / 12 tovar — hech biri tushib qolmaydi (chegara 10)', [kop(n) for n in (3, 4, 5, 6, 12)], [(0, 2), (1, 4), (0, 10), (0, 6), (0, 10)])
 teng('TashComp alohida saqlanadi', (tepa([7], 'kollaj', 'tc'), tepa([7], '')), ((1, 2), (0, 2)))
 teng("noto'g'ri tur — rad", bot.sardor_amal({'amal': 'rasmturi', 'num': [7], 'tur': 'x'})['ok'], False)
 bot.sardor_amal({'amal': 'rasmturi', 'num': [7], 'tur': 'bitta'})
