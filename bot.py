@@ -4298,7 +4298,6 @@ def _guruh_rasmlar(g):
 
 
 # ── 6519 (Owner #4792 / #4793 / #4796, 2026-12-28): guruh posti o'zi yig'iladi — rasm, nomlar, ranglar qo'lda tanlanmaydi ──
-KOLLAJ_W, KOLLAJ_H = 1928, 2560
 _KOLLAJ = {}   # {manzillar: birlashtirilgan rasm manzili}; server qayta yursa — qayta yasaladi (nomi bir xil, ustiga yoziladi)
 PASTKI_OCH_MAX = 5     # shuncha bo'limgacha — ochiladigan (rasmi bilan), ko'p — faqat nomlar
 POST_MEDIA_MAX = 50
@@ -4306,19 +4305,20 @@ _NOM_QOSHIMCHA = {'pro', 'xl', 'fold', 'ultra', 'max', 'plus', 'mini', 'air', 'g
 
 
 def _kollaj_joylari(n):
-    w, h = KOLLAJ_W, KOLLAJ_H
-    if n == 2:
-        return [(0, 0, w // 2, h), (w // 2, 0, w, h)]
-    if n == 3:
-        return [(0, 0, w // 2, h), (w // 2, 0, w, h // 2), (w // 2, h // 2, w, h)]   # hammasi tik katak — tovar kesilmaydi
-    return [(0, 0, w // 2, h // 2), (w // 2, 0, w, h // 2), (0, h // 2, w // 2, h), (w // 2, h // 2, w, h)]
+    """→ (en, bo'y), kataklar. Owner #4911: post rasmi 4:3 yoki 1:1, tik (3:4) emas. 2–3 ta — 4:3, yonma-yon tik ustunlar; 4 ta — 1:1, 2x2."""
+    if n < 4:
+        w, h = 2560, 1920
+        return (w, h), [(w * i // n, 0, w * (i + 1) // n, h) for i in range(n)]
+    a, y = 2048, 1024
+    return (a, a), [(0, 0, y, y), (y, 0, a, y), (0, y, y, a), (y, y, a, a)]
 
 
 def kollaj_yasa(baytlar):
     """2–4 rasm (bayt) → bitta JPEG (bayt)."""
     from PIL import Image, ImageOps   # kutubxona bo'lmasa — faqat birlashtirish ishlamaydi, bot emas
-    out = Image.new('RGB', (KOLLAJ_W, KOLLAJ_H), 'white')
-    for b, (x0, y0, x1, y1) in zip(baytlar, _kollaj_joylari(len(baytlar))):
+    olcham, joylar = _kollaj_joylari(len(baytlar))
+    out = Image.new('RGB', olcham, 'white')
+    for b, (x0, y0, x1, y1) in zip(baytlar, joylar):
         with Image.open(io.BytesIO(b)) as im:
             r = ImageOps.exif_transpose(im).convert('RGB')
         out.paste(ImageOps.fit(r, (x1 - x0 - 12, y1 - y0 - 12), centering=(0.5, 0.5)), (x0 + 6, y0 + 6))
@@ -4339,7 +4339,7 @@ def birlashtir(manzillar, yasa=True):
             return r.content
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as ex:
             b = list(ex.map(ol, k))
-        url = imagekit_yubor(kollaj_yasa(b), f"k{hashlib.sha256('|'.join(k).encode()).hexdigest()[:20]}.jpg", '/kraken/kollaj',
+        url = imagekit_yubor(kollaj_yasa(b), f"k2{hashlib.sha256('|'.join(k).encode()).hexdigest()[:20]}.jpg", '/kraken/kollaj',
                              noyob=False)
     except Exception as e:
         logger.error(f'birlashtir: {type(e).__name__}: {str(e)[:120]}')
