@@ -1,6 +1,7 @@
 """6310: Sardor — rasm turi, rang guruhini ajratish, eski postlini qayta chiqarish, logotipsiz. Yurgizish: python tests/b6310-bot.py [bot papkasi]"""
 import json
 import os
+import re
 import sys
 import tempfile
 
@@ -124,7 +125,8 @@ teng('TashComp alohida saqlanadi', (tepa([7], 'kollaj', 'tc'), tepa([7], '')), (
 teng("noto'g'ri tur — rad", bot.sardor_amal({'amal': 'rasmturi', 'num': [7], 'tur': 'x'})['ok'], False)
 bot.sardor_amal({'amal': 'rasmturi', 'num': [7], 'tur': 'bitta'})
 teng('saqlab-o‘qishda qoladi', bot._tc_tozala(json.loads(json.dumps(bot._TC_JOY['h'])))['rt']['kanal'].get('7'), 'bitta')
-teng('logotipsiz', any('avatar' in u for u in bot.belgi_src(ELON['7']).values()), False)
+logo = lambda n, joy: [i for i, u in enumerate(re.findall(r'<img src="([^"]*)"', bot.guruh_post_qur({'nomUz': 'X'}, L(*n), {}, {}, joy=joy) if len(n) > 1 else bot.kanal_rich(ELON[str(n[0])], {}, joy=joy)[0])) if 'avatar' in u]
+teng('logotip: TashComp — faqat 1-rasm, kanal — yo‘q (Owner #4968)', [logo(n, j) for n in ([7], [1, 2, 3]) for j in ('tc', 'kanal')], [[0], [], [0], []])
 teng('holat yozildi', bool(SAQLA))
 print(f"✅ hammasi to'g'ri (b6310)" if not xato else f'❌ {xato} xato')
 sys.exit(bool(xato))
