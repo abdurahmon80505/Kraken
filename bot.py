@@ -14197,8 +14197,12 @@ def _savat_kel_narxlar(kodlar):
     Store'dagicha qoladi, admin xabarida ko'rinadi). 3301: kel['_tarkib'] — {num: [(rang, dona)]} havola tarkibi (_havola_tenglash);
     narx hamma tovarga olinadi — mijoz olib tashlagan tovar ham to'plamga qaytadi."""
     kel, ogoh, lim, tarkib = {}, False, {}, {}
-    for k in kodlar:
-        r = _kk_sheet('savatOl', timeout=20, kod=k)
+    if len(kodlar) > 1:   # 6513: bir nechta havola — bir vaqtda (har biri Apps Script'da 3-4 s)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as ish:
+            javoblar = list(ish.map(lambda k: _kk_sheet('savatOl', timeout=20, kod=k), kodlar))
+    else:
+        javoblar = [_kk_sheet('savatOl', timeout=20, kod=k) for k in kodlar]
+    for r in javoblar:
         if not (r and r.get('ok')):
             ogoh = True
             continue
@@ -17744,6 +17748,63 @@ def _buyurtma_yubor(uid, num, order, ism, tel, joy, kurs, qolgan_nums=(), sonlar
     return ok, ('' if ok else 'telegram')
 
 
+_BUYURTMA_FON = set()   # 6513: adminga xabar vazifalari (asyncio vazifani kuchsiz ushlaydi — havola shu yerda turadi)
+_BUYURTMA_P_RE = re.compile(r'[0-9a-f]{24}')   # 6513: to'lov sahifasi buyurtmani shu tasodifiy kalit bilan so'raydi
+
+
+async def _buyurtma_xabar_fon(uid, order, yubor):
+    """6513: javobdan KEYIN — adminga xabar, so'ng mijozga. (uid, order) shu yergacha _BUYURTMA_JARAYON da: fon sikli ikkinchi marta
+    yubormaydi. Yuborilmasa yozuv 'kutilmoqda' bo'lib qoladi — fon sikli qayta yuboradi."""
+    loop, t0 = asyncio.get_event_loop(), time.monotonic()
+    try:
+        await loop.run_in_executor(None, yubor)
+    except Exception as e:
+        logger.error(f'buyurtma_xabar_fon: {type(e).__name__}')
+    finally:
+        _BUYURTMA_JARAYON.discard((uid, order))
+    logger.info(f'buyurtma {order}: admin xabari (fonda) {time.monotonic() - t0:.2f}s')
+    # BUGUN296: mijozga botda buyurtma xabari (tarkib · jami · «💳 To'lash» · «🧾 To'landim»)
+    # 3295: sovg'ada — to'lov tugmalarisiz, Store'ga $0 sotuv ham shu yerda
+    await loop.run_in_executor(None, _chek_mijozga_xabar, uid, order)
+
+
+def _buyurtma_vaqt_log(order, t0, bosq, sinov=False):
+    oldin, q = t0, []
+    for nom, t in bosq:
+        q.append(f'{nom} {t - oldin:.2f}')
+        oldin = t
+    logger.info(f"buyurtma {order}{' (sinov)' if sinov else ''}: jami {oldin - t0:.2f}s — " + ' · '.join(q))
+
+
+def _buyurtma_p_top(p):
+    """6513: tasodifiy kalit → yozuv nusxasi | None."""
+    with _MIJOZ_LOCK:
+        for m in _MIJOZ.values():
+            for b in (m or {}).get('buyurtma') or []:
+                if (b.get('joy') or {}).get('p') == p:
+                    return dict(b)
+    return None
+
+
+async def buyurtma_holat_endpoint(request):
+    """6513: to'lov sahifasi — buyurtma yozildimi. {p} → {'ok', 'order', 'ck', 'usd', 'som', 'holat'} | {'ok': False}. p — sayt yasagan
+    96 bitli tasodifiy kalit (faqat o'sha mijozda), raqam 409 da almashsa ham yozuv topiladi. Ism / telefon qaytmaydi."""
+    try:
+        data = await request.json()
+        p = str(data.get('p') or '')
+        if not _BUYURTMA_P_RE.fullmatch(p):
+            return web.json_response({'error': 'kalit'}, status=400)
+        b = _buyurtma_p_top(p)
+        if not b:
+            return web.json_response({'ok': False})
+        usd, som, _ = _chek_summa(b)
+        return web.json_response({'ok': True, 'order': b['order'], 'ck': _chek_imzo(b['order']), 'usd': usd, 'som': som,
+                                  'holat': _chek_tolov_holat(b)})
+    except Exception as e:
+        logger.error(f'buyurtma_holat_endpoint: {type(e).__name__}')
+        return web.json_response({'error': 'xato'}, status=500)
+
+
 async def buyurtma_endpoint(request):
     """Sayt «Sotib olish» → manzil kiritilgach shu yerga yuboradi → admin botda xabar oladi.
 
@@ -17755,6 +17816,9 @@ async def buyurtma_endpoint(request):
     Xato bo'lsa sayt baribir to'lov sahifasiga o'tadi (mijoz to'xtab qolmaydi) —
     xabar bormagan bo'lsa chek paneli orqali admin baribir biladi.
     """
+    t0, bosq = time.monotonic(), []
+    def belgi(nom):   # 6513: har bosqich vaqti (logga — shaxsiy ma'lumotsiz)
+        bosq.append((nom, time.monotonic()))
     try:
         data = await request.json()
         uid = sorov_uid(data) or mehmon_uid(data)   # 4429: Mini App — initData; oddiy brauzer — Telegram login 'vebTok'
@@ -17778,6 +17842,8 @@ async def buyurtma_endpoint(request):
             tel_ogoh = not tel and tel_id in _MIJOZ_TEL_TURLAR   # BUGUN295: bot xotirasida yo'q (qayta ishga tushgan) — rad etilmaydi, adminga ⚠️
         tur = str(data.get('tur', '') or '').strip()
         joy = {'tur': tur if tur in _BUYURTMA_TUR else ''}
+        if _BUYURTMA_P_RE.fullmatch(str(data.get('p') or '')):   # 6513
+            joy['p'] = str(data['p'])
         if str(data.get('tolov') or '') == 'naqd' and joy['tur'] in ('ozim', 'yandex'):   # 3420: naqd — olib ketish / Yandex kuryer
             joy['tolov'] = 'naqd'
         if tur == 'yandex':
@@ -17891,7 +17957,9 @@ async def buyurtma_endpoint(request):
         for k in [k for k, v in _BUYURTMA_KORILGAN.items() if hozir - v > 86400]:
             _BUYURTMA_KORILGAN.pop(k, None)
         if (uid, order) in _BUYURTMA_KORILGAN or (uid, order) in _BUYURTMA_JARAYON:
-            return web.json_response({'ok': True, 'takror': True, 'ck': _chek_imzo(order)})
+            # 6513: 'jarayon' — birinchi so'rov hali yozib bo'lmagan (sayt «yozildi» deb hisoblamaydi, qayta so'raydi)
+            yozilgan = (uid, order) in _BUYURTMA_KORILGAN
+            return web.json_response({'ok': True, 'takror': True, 'ck': _chek_imzo(order), **({} if yozilgan else {'jarayon': True})})
         # 3499: raqam BOSHQA mijozniki — rad (409). Nega: chek kaliti (ck) faqat raqamdan yasaladi va _chek_uid_top birinchi
         # topilganini oladi — birovning raqami bilan buyurtma bergan odam uning to'lov sahifasi kalitini olib, chek yubora olardi
         egasi, _ = _chek_uid_top(order)
@@ -17912,9 +17980,12 @@ async def buyurtma_endpoint(request):
         # 3499: «jarayonda» belgisi tekshiruvdan KEYIN DARHOL (await dan oldin). Ilgari havola narxini kutish paytida (Apps Script,
         # bir necha soniya) sayt 7 s da qayta yuborgan so'rov ham o'tib ketardi — adminga bir buyurtma ikki marta keldi.
         _BUYURTMA_JARAYON.add((uid, order))
+        fonda = False
+        belgi('tekshiruv')
         try:
             if savat_kodlar:
                 kel, kel_ogoh = await loop.run_in_executor(None, _savat_kel_narxlar, savat_kodlar)
+                belgi('havola')
                 num, qolgan_nums, sonlar, ranglar = await loop.run_in_executor(None, _havola_tenglash, num, qolgan_nums, sonlar, ranglar, kel)
             # 6515: ijara — faqat Owner havolasi bilan (kun va summa undan). Havola o'qilmasa — 503: sayt qayta uradi, zaxirasi Store'da
             if kel.get('_arenda'):
@@ -17926,28 +17997,37 @@ async def buyurtma_endpoint(request):
                 kel = await loop.run_in_executor(None, _vaucher_qoy, uid, num, qolgan_nums, sonlar, ranglar, kel)
             elif joy.get('vaucher'):   # 3637: shaxsiy vaucher kodi (havola / konkurs ishtirokchisi) — Apps Script'dan
                 kel = await loop.run_in_executor(None, _vkod_qoy, uid, order, joy, num, qolgan_nums, sonlar, ranglar, kel)
+            belgi('vaucher')
             tayyor = await loop.run_in_executor(None, _buyurtma_tayyorla, uid, num, order, ism, tel, joy, kurs, qolgan_nums,
                                                 sonlar, ranglar, kel, kel_ogoh, tel_ogoh)
+            belgi('tayyorlash')
             if sinov:   # 3490: admin — faqat «🧪 SINOV» xabari (tugmasiz); yozuv / bron / mijoz xabari / Sheets — YO'Q
                 _BUYURTMA_KORILGAN[(uid, order)] = hozir
                 yetdi = await loop.run_in_executor(None, _admin_sinov_xabar, _SINOV_BOSH + tayyor['matn'])
+                belgi('admin xabari')
+                _buyurtma_vaqt_log(order, t0, bosq, sinov=True)
                 return web.json_response({'ok': True, 'sinov': True, 'xabar': yetdi})
             # BUGUN225: raqam profilga (akkaunt / yetkazish) + «Buyurtmalarim» yozuvi
             _iu = _init_data_user(data.get('initData', '')) or {}
             nik = (_iu.get('username') or '')   # BUGUN275: sotuv yozuvi uchun
-            await loop.run_in_executor(None, _mijoz_buyurtma_yoz, uid, order, num, qolgan_nums, ism, tel, joy,
+            yozildi = await loop.run_in_executor(None, _mijoz_buyurtma_yoz, uid, order, num, qolgan_nums, ism, tel, joy,
                                        _kk_init_til(data.get('initData', '')) or '', sonlar, ranglar, nik, kel, tayyor, sinov,
                                        _iu.get('photo_url') or '')   # 3851: admin «Buyurtmalar» kartasida mijoz rasmi
             await loop.run_in_executor(None, _buyurtma_sovga_qoy, uid, order, tayyor)
+            belgi('yozuv')
+            # yozilmagan bo'lsa (_mijoz_buyurtma_yoz xatoni faqat logga yozadi) «ok» deyilmaydi — sayt qayta yuboradi
+            if yozildi is False:
+                return web.json_response({'error': 'Yozilmadi'}, status=503)
             _BUYURTMA_KORILGAN[(uid, order)] = hozir
-            yetdi, _ = await loop.run_in_executor(
-                None, functools.partial(_buyurtma_yubor, uid, num, order, ism, tel, joy, kurs, qolgan_nums, sonlar, ranglar, kel,
-                                        kel_ogoh, tel_ogoh, tayyor=tayyor))
+            # 6513: adminga xabar (Telegram, 3 urinishgacha) javobni kutdirmaydi — mijoz to'lov sahifasida turibdi
+            ish = asyncio.create_task(_buyurtma_xabar_fon(uid, order, functools.partial(
+                _buyurtma_yubor, uid, num, order, ism, tel, joy, kurs, qolgan_nums, sonlar, ranglar, kel, kel_ogoh, tel_ogoh, tayyor=tayyor)))
+            fonda = True
+            _BUYURTMA_FON.add(ish)
+            ish.add_done_callback(_BUYURTMA_FON.discard)
         finally:
-            _BUYURTMA_JARAYON.discard((uid, order))
-        # BUGUN296: mijozga botda buyurtma xabari (tarkib · jami · «💳 To'lash» · «🧾 To'landim») — fonda, javobni kutdirmaydi
-        # 3295: sovg'ada — to'lov tugmalarisiz, Store'ga $0 sotuv ham shu yerda
-        loop.run_in_executor(None, _chek_mijozga_xabar, uid, order)
+            if not fonda:
+                _BUYURTMA_JARAYON.discard((uid, order))
         # BUGUN208: bron. Bo'sh e'lon — shu mijozga bron; allaqachon boshqa mijozda bo'lsa (poyga) — bron o'zgarmaydi,
         # adminga 2-buyurtma haqida ogohlantirish (1-mijoz olmasa 2-chisiga o'zi chiqadi).
         for bn in ([] if sinov else [num] + qolgan_nums):   # BUGUN224: savatdagi har tovarga · 3394: sinovda bron yo'q
@@ -17969,7 +18049,9 @@ async def buyurtma_endpoint(request):
         except Exception:
             _usd, _som = None, None
         _sm = {'usd': _usd, 'som': _som} if _usd is not None else {}
-        return web.json_response({'ok': True, 'xabar': yetdi, 'ck': _chek_imzo(order), **_sm, **({'sinov': True} if sinov else {})})   # 3397: to'lov sahifasi kaliti
+        belgi('bron, summa')
+        _buyurtma_vaqt_log(order, t0, bosq)
+        return web.json_response({'ok': True, 'ck': _chek_imzo(order), **_sm})   # 3397: to'lov sahifasi kaliti
     except Exception as e:
         logger.error(f'buyurtma_endpoint: {e}')
         return web.json_response({'error': str(e)}, status=500)
@@ -18400,6 +18482,9 @@ def _mijoz_buyurtma_yoz(uid, order, num, qolgan_nums, ism, tel, joy, til='', son
                 if (joy or {}).get('arenda') and not (bor.get('joy') or {}).get('arenda'):   # 6515
                     bor['joy'] = dict(bor.get('joy') or {}, arenda=joy['arenda'])
                     _mijoz_saqlash()
+                if (joy or {}).get('p') and not (bor.get('joy') or {}).get('p'):   # 6513
+                    bor['joy'] = {**(bor.get('joy') or {}), 'p': joy['p']}
+                    _mijoz_saqlash()
                 if sinov and not bor.get('sinov'):   # 3394: zaxiradan oldin kelgan bo'lsa ham — sinov belgisi
                     bor['sinov'] = True
                     _mijoz_saqlash()
@@ -18433,6 +18518,7 @@ def _mijoz_buyurtma_yoz(uid, order, num, qolgan_nums, ism, tel, joy, til='', son
             _mijoz_sync_belgila('b', uid, order)
     except Exception as e:
         logger.error(f'mijoz_buyurtma_yoz: {e}')
+        return False   # 6513: /buyurtma «ok» demaydi — sayt qayta yuboradi
 
 
 async def mijoz_holat_endpoint(request):
@@ -20480,6 +20566,7 @@ async def main():
     app.router.add_post('/mijoz_holat', mijoz_holat_endpoint)   # BUGUN225: profil — raqamlar (BUGUN271: to'liq, faqat egasiga) + Buyurtmalarim
     app.router.add_post('/chek_tolov', chek_tolov_endpoint)   # 3397: to'lov sahifasidan chek (kalit — buyurtma HMAC)
     app.router.add_post('/madina', madina_endpoint)   # 5575: chek va buyurtma — faqat Madina
+    app.router.add_post('/buyurtma_holat', buyurtma_holat_endpoint)   # 6513: to'lov sahifasi — buyurtma yozildimi
     app.router.add_post('/chek_holat', chek_holat_endpoint)   # 3397: to'lov sahifasi — chek holati
     app.router.add_post('/tolov_qadam', tolov_qadam_endpoint)   # 4896: to'lov sahifasi — mijoz qadamlari
     app.router.add_post('/chek_yukla', chek_yukla_endpoint)   # 3259: «Buyurtmalarim» dan chek rasmi → bot chati → adminga (bot yo'li bilan bir xil)
