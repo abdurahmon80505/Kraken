@@ -4963,7 +4963,7 @@ def kanal_karta_royxat(nums, guruh=False, birga=False, aynan=False):
     toda, otkazildi, models = {}, [], {}
     if birga:
         gidlar = {guruh_idsi(e) if e else '' for e in (elon_cache_get(str(n))[0] for n in nums)}
-        birga = len(gidlar) > 1 or gidlar == {''} or aynan and _guruh_qismi(next(iter(gidlar)), map(int, nums))
+        birga = len(gidlar) > 1 or gidlar == {''} or aynan and _guruh_qismi(next(iter(gidlar)), map(int, nums), True)
     for n in dict.fromkeys(str(x) for x in nums):
         e, md = elon_cache_get(n)
         models = md or models
@@ -5350,11 +5350,12 @@ def _sn_elonlar(nums):
     return [by_num.get(str(n)) for n in nums], models
 
 
-def _guruh_qismi(gid, nums):
-    """6310: Owner rang guruhini ajratgan — kartada sotuvdagi a'zolarning hammasi emas va guruhning o'z posti yo'q → alohida e'lon."""
+def _guruh_qismi(gid, nums, sotilgan=False):
+    """6310: Owner rang guruhini ajratgan — kartada sotuvdagi a'zolarning hammasi emas va guruhning o'z posti yo'q → alohida e'lon.
+    sotilgan=True — kartada yo'q sotilgan a'zo ham «qismi» deb sanaladi (karta aynan berilgan a'zolar bilan ochiladi)."""
     g, azolar, _ = guruh_ol(gid)
     nums = set(nums)
-    if not any(elon_status(e) == 'active' and _gnum(e) not in nums for e in azolar):
+    if not any((sotilgan or elon_status(e) == 'active') and _gnum(e) not in nums for e in azolar):
         return False
     return not (guruh_kanal_oqi(g).get('m') or guruh_kanaldan_ochirilganmi(g))
 
