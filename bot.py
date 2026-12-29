@@ -14234,6 +14234,62 @@ def _arenda_ol(a):
         return None
 
 
+# ══ 4704 (Owner #4703): qo'shimcha xizmat — admin buyurtmaga / savat havolasiga o'zi yozgan nom va summa ($ yoki so'm), ≤5.
+# Buyurtmada — joy['xizmat'] = [{nom, summa, val: 'usd' | 'som'}] (admin hammasini o'chirsa — [], u havoladagidan ustun). Tovar emas:
+# e'lon, qoldiq, bron, Sotuvlar'ga tegmaydi. So'mda yozilgani AYNAN qoladi (kursdan o'tmaydi); jami $ ga taxminiy $ i qo'shiladi.
+# Mijoz so'rovidan OLINMAYDI — faqat savatOl (havola) va admin tahriri.
+XIZMAT_MAX = 5
+
+
+def _xiz_toza(xom):
+    """Xom ro'yxat → tozalangan ro'yxat; biror qatori buzuq yoki 5 tadan ko'p — None."""
+    if not isinstance(xom, list) or len(xom) > XIZMAT_MAX:
+        return None
+    res = []
+    for x in xom:
+        try:
+            nom = re.sub(r'[\x00-\x1f\x7f\s]+', ' ', str(x.get('nom') or '')).strip()
+            val, n = x.get('val'), float(x.get('summa'))
+        except Exception:
+            return None
+        if not 1 <= len(nom) <= 40 or val not in ('usd', 'som') or not 0 < n <= (10000 if val == 'usd' else 100000000):
+            return None
+        n = round(n, 2) if val == 'usd' else int(round(n))
+        if n <= 0:
+            return None
+        res.append({'nom': nom, 'summa': n, 'val': val})
+    return res
+
+
+def _xiz_ol(joy):
+    return _xiz_toza((joy or {}).get('xizmat') or []) or []
+
+
+def _xiz_som(xiz):
+    return sum(x['summa'] for x in xiz if x['val'] == 'som')
+
+
+def _xiz_som_usd(xiz, kurs):
+    """So'mli xizmatlarning taxminiy $ i — jami $ ichida aynan shu son turadi (_chek_summa shuni ayirib, so'mini aniq qo'shadi)."""
+    return round(_xiz_som(xiz) / kurs, 2) if kurs else 0
+
+
+def _xiz_usd(xiz, kurs):
+    return round(sum(x['summa'] for x in xiz if x['val'] == 'usd') + _xiz_som_usd(xiz, kurs), 2)
+
+
+def _xiz_summa_s(x):
+    return f"{_som_s(x['summa'])} so'm" if x['val'] == 'som' else f"{x['summa']:g}$"
+
+
+def _joy_kurs(joy):
+    try:
+        k = int(float((joy or {}).get('kurs') or 0))
+    except Exception:
+        return 0
+    return k if 1000 <= k <= 100000 else 0
+
+
 def _arenda_sana(a, til='uz'):
     """«01.01.2027 – 03.01.2027 · 3 kun»."""
     d = ['.'.join(reversed(str(a[k]).split('-'))) for k in ('dan', 'gacha')]
@@ -14261,6 +14317,8 @@ def _savat_kel_narxlar(kodlar):
             continue
         if _arenda_ol(r.get('arenda')) and '_arenda' not in kel:   # 6515
             kel['_arenda'] = r['arenda']
+        if r.get('xizmat'):   # 4704
+            kel['_xizmat'] = ((kel.get('_xizmat') or []) + (_xiz_toza(r['xizmat']) or []))[:XIZMAT_MAX]
         for n, v in (r.get('narxlar') or {}).items():
             try:
                 x = float((v or {}).get('narx'))
@@ -14439,6 +14497,8 @@ def _kel_narx(elon, kel):
 def _sovga_holat(elonlar, sonlar, ranglar, kel, ogoh):
     """(sovga, tasdiq). sovga — hamma tovar havolada $0. tasdiq — o'zi «to'landi» bo'ladi: e'lon yopiq / topilmagan yoki mijoz
     havoladagidan ko'p dona so'ragan bo'lsa — yo'q (admin ko'rib o'zi tasdiqlaydi: Store'ga $0 sotuv ko'r-ko'rona yozilmasin)."""
+    if (kel or {}).get('_xizmat'):   # 4704: tovar sovg'a bo'lsa ham xizmat puli to'lanadi
+        return False, False
     kn = [_kel_narx(e, kel) for e in elonlar]
     sovga = bool(kn) and all(n == 0 and c > 0 for n, c in kn) and not any(o == 'topilmadi' for _, o in ogoh)
     lim = (kel or {}).get('_soni') or {}
@@ -14508,6 +14568,9 @@ def _buyurtma_matn(uid, elon, model, order, ism, tel, joy, kurs, qolgan=(), sonl
     vch = _vaucher_ch(kel)   # 3637
     if usd is not None and vch:
         usd = round(max(0.0, usd - vch), 2)
+    xiz = (kel or {}).get('_xizmat') or []   # 4704
+    if xiz and usd is not None:
+        usd = round(usd + _xiz_usd(xiz, kurs), 2)
     narx = f'{usd:g}$' if usd is not None else '—'
     # so'm — 1 000 gacha yaxlit (to'lov sahifasidagi summa bilan bir xil bo'lsin: mijoz ko'rgan = admin ko'rgan)
     som = (f"{int(round(usd * kurs / 1000.0)) * 1000:,}".replace(',', ' ') + " so'm") if (usd is not None and kurs) else '—'
@@ -14516,7 +14579,9 @@ def _buyurtma_matn(uid, elon, model, order, ism, tel, joy, kurs, qolgan=(), sonl
     if ar and str(ar['num']) not in [str(e.get('num', '')) for e, _ in qatorlar]:
         ar = None
     if ar and usd is not None:
-        som = _chek_summa_s({'jami': usd, 'joy': {'kurs': kurs, 'arenda': ar}})
+        som = _chek_summa_s({'jami': usd, 'joy': {'kurs': kurs, 'arenda': ar, 'xizmat': xiz}})
+    elif xiz and usd is not None and kurs:   # 4704: to'lov sahifasidagi bilan bir xil
+        som = f"{_som_s(_chek_summa({'jami': usd, 'joy': {'kurs': kurs, 'xizmat': xiz}})[1] or 0)} so'm"
     ar_s = (f"📅 <b>Ijara: {html_escape(_arenda_sana(ar))}</b> — {_som_s(ar['som'])} so'm\n"
             + (f"➕ {html_escape(_arenda_qosh(ar))}\n" if ar.get('qosh') else '')) if ar else ''
     def _dona(n, d, c=0):   # «35$ × 2 = 70$» · bitta bo'lsa «35$» · BUGUN287: kelishilgan bo'lsa « 🎟 (Store 50$)»
@@ -14538,7 +14603,8 @@ def _buyurtma_matn(uid, elon, model, order, ism, tel, joy, kurs, qolgan=(), sonl
             f"{i}. <b>{_nom(e, m)}</b> · №{html_escape(e.get('num', ''))}"
             f" · {html_escape(_dona(n, d, c))}\n"
             for i, ((e, m), n, d, c) in enumerate(zip(qatorlar, narxlar, donalar, cheg), 1))
-    jami_s = 'Jami ' if (len(qatorlar) > 1 or donalar[0] > 1) else ''
+    ar_s += ''.join(f"➕ {html_escape(x['nom'])} · <b>{_xiz_summa_s(x)}</b>\n" for x in xiz)   # 4704
+    jami_s = 'Jami ' if (len(qatorlar) > 1 or donalar[0] > 1 or xiz) else ''
     ogoh_s = ''.join(f"⚠️ №{html_escape(n)}: {_BUYURTMA_OGOH.get(o, o)}\n" for n, o in ogoh)
     tel_s = html_escape(tel) if tel else _BUYURTMA_TEL_YOQ
     if tasdiq:   # 3295: «\n\n✅ To'landi» — _buyurtma_holat_matn keyingi bosqichlarni shu qatorga ulaydi
@@ -15797,9 +15863,11 @@ def _chek_summa(b):
     if not 1000 <= kurs <= 100000:
         return usd, None, None
     ar = _arenda_ol((b.get('joy') or {}).get('arenda'))
-    if ar:   # 6515: ijara so'mi aniq; qolgani (oddiy tovar, yetkazish) — odatdagidek
-        qoldi = round(usd - float(ar['usd']), 2)
-        return usd, max(0, int(round(float(ar['som']))) + int(-(-(qoldi * kurs) // 1000)) * 1000), kurs
+    xiz = _xiz_ol(b.get('joy'))
+    if ar or xiz:   # 6515: ijara so'mi aniq · 4704: so'mli xizmat ham; qolgani (oddiy tovar, yetkazish, $ xizmat) — odatdagidek
+        qoldi = round(usd - (float(ar['usd']) if ar else 0) - _xiz_som_usd(xiz, kurs), 2)
+        aniq = (int(round(float(ar['som']))) if ar else 0) + _xiz_som(xiz)
+        return usd, max(0, aniq + int(-(-(qoldi * kurs) // 1000)) * 1000), kurs
     # 4863 S8: sayt bilan BIR XIL — yuqoriga (Math.ceil): 11$ x 12 650 = 139 150 -> 140 000 (round 139 000 berardi)
     return usd, int(-(-(usd * kurs) // 1000)) * 1000, kurs
 
@@ -15814,9 +15882,9 @@ def _chek_summa_s(b):
 
 
 def _arenda_javob(b):
-    """6515: saytga — ijara (kunlar, qo'shimcha) va jami aniq so'm; oddiy buyurtmada — bo'sh."""
-    a = _arenda_ol((b.get('joy') or {}).get('arenda'))
-    return {'arenda': a, 'som': _chek_summa(b)[1]} if a else {}
+    """6515: saytga — ijara (kunlar, qo'shimcha) va jami aniq so'm; 4704: qo'shimcha xizmatlar ham; oddiy buyurtmada — bo'sh."""
+    a, xiz = _arenda_ol((b.get('joy') or {}).get('arenda')), _xiz_ol(b.get('joy'))
+    return {**({'arenda': a} if a else {}), **({'xizmat': xiz} if xiz else {}), **({'som': _chek_summa(b)[1]} if a or xiz else {})}
 
 
 def _chek_tolov_url(b):
@@ -15826,6 +15894,9 @@ def _chek_tolov_url(b):
     q = {'o': b.get('order'), 's': som, 'u': f'{usd:g}', 'k': kurs}
     if b.get('yetkazish'):   # 3312: to'lov sahifasida alohida qator
         q['y'] = f"{b['yetkazish']:g}"
+    xiz = _xiz_ol(b.get('joy'))
+    if xiz:   # 4704: har xizmat to'lov sahifasida alohida qator
+        q['x'] = json.dumps([[x['nom'], x['summa'], x['val']] for x in xiz], ensure_ascii=False, separators=(',', ':'))
     if b.get('jonatildi'):
         q['j'] = 1
     q['c'] = _chek_imzo(b.get('order'))   # 3397: to'lov sahifasidan chek shu buyurtmaga
@@ -15849,6 +15920,8 @@ def _chek_tovar_qator(b):
             continue
         narx = '' if x.get('narx') is None else ' · 🎁' if x['narx'] == 0 else f" · {round(x['narx'] * soni, 2):g}$"
         qat += f"{i}. {html_escape(x.get('nom') or '—')}{f' × {soni}' if soni > 1 else ''}{narx}\n"
+    for x in _xiz_ol(b.get('joy')):   # 4704
+        qat += f"➕ {html_escape(x['nom'])} · {_xiz_summa_s(x)}\n"
     if b.get('yetkazish'):   # 3312
         qat += f"🚚 Yetkazish / Доставка · {b['yetkazish']:g}$\n"
     if b.get('vch'):   # 3637
@@ -17619,6 +17692,12 @@ def _buyurtma_tayyor_yozuvdan(uid, b):
         kel = dict(kel, _arenda=joy['arenda'])
     elif kel.get('_arenda'):
         joy['arenda'] = kel['_arenda']
+    if 'xizmat' in joy:   # 4704: yozuvdagisi ustun (admin o'zgartirgan / hammasini o'chirgan bo'lishi mumkin)
+        kel = {k: v for k, v in kel.items() if k != '_xizmat'}
+        if _xiz_ol(joy):
+            kel['_xizmat'] = _xiz_ol(joy)
+    elif kel.get('_xizmat'):
+        joy['xizmat'] = kel['_xizmat']
     if joy.get('vaucher'):   # 3637: sayt zaxirasidan / qayta yasash — vaucher ham (Apps Script shu buyurtmaga bir marta yozadi)
         kel = _vkod_qoy(uid, b.get('order'), joy, num, qolgan, sonlar, ranglar, kel)
     try:
@@ -17635,7 +17714,7 @@ def _buyurtma_tayyor_yozuvdan(uid, b):
     return t
 
 
-def _zaxira_jami(tovar):
+def _zaxira_jami(tovar, joy=None):
     """3499: sayt zaxirasidagi buyurtma jami $ — tovar narxi (Apps Script e'londan oladi) × soni. Saytdan kelgan 'jami' (mijoz
     yuborgan usd) ishlatilmaydi: ilgari mijoz 1$ yozsa «💳 To'lash» havolasi 13 000 so'm chiqardi. Narx noma'lum bo'lsa — None."""
     try:
@@ -17645,6 +17724,7 @@ def _zaxira_jami(tovar):
             if not (0 <= n <= 1e6) or not (1 <= k <= 99):
                 return None
             s += n * k
+        s += _xiz_usd(_xiz_ol(joy), _joy_kurs(joy))   # 4704: Apps Script havoladan yozgan
         return round(s, 2) if tovar else None
     except Exception:
         return None
@@ -17673,7 +17753,7 @@ def _buyurtma_zaxira_birlash(j):
             tovar = [x for x in (z.get('tovar') or []) if isinstance(x, dict)]
             m['buyurtma'].insert(0, {
                 'order': order, 'ts': float(z.get('ts') or time.time()), 'holat': z.get('holat') or 'kutilmoqda',
-                'tovar': tovar, 'jami': _zaxira_jami(tovar), 'tur': z.get('tur') or '',   # 3499: jami — server narxidan
+                'tovar': tovar, 'jami': _zaxira_jami(tovar, joy), 'tur': z.get('tur') or '',   # 3499: jami — server narxidan
                 'ism': z.get('ism') or '', 'tel': tel, 'til': z.get('til') if z.get('til') in ('uz', 'ru') else '',
                 'nik': str(joy.get('nik') or ''), 'joy': joy, 'manba': 'sayt', 'admin_xabar': 'kutilmoqda',
                 'tolov': 'naqd' if (z.get('tolov') == 'naqd' or joy.get('tolov') == 'naqd') else '',   # 3420
@@ -18045,6 +18125,8 @@ async def buyurtma_endpoint(request):
             # 6515: ijara — faqat Owner havolasi bilan (kun va summa undan). Havola o'qilmasa — 503: sayt qayta uradi, zaxirasi Store'da
             if kel.get('_arenda'):
                 joy['arenda'] = kel['_arenda']
+            if kel.get('_xizmat'):   # 4704: faqat havoladan (saytdan kelgani o'qilmaydi)
+                joy['xizmat'] = kel['_xizmat']
             ijara_nums = [n for n in [num] + list(qolgan_nums) if _arenda_elon((_ELON_CACHE['by_num'].get(str(n))))]
             if any(str(n) != str((kel.get('_arenda') or {}).get('num')) for n in ijara_nums):
                 return web.json_response({'error': 'havola' if kel_ogoh else 'arenda'}, status=503 if kel_ogoh else 409)
@@ -18538,6 +18620,12 @@ def _mijoz_buyurtma_yoz(uid, order, num, qolgan_nums, ism, tel, joy, til='', son
                 if (joy or {}).get('arenda') and not (bor.get('joy') or {}).get('arenda'):   # 6515
                     bor['joy'] = dict(bor.get('joy') or {}, arenda=joy['arenda'])
                     _mijoz_saqlash()
+                xiz_yangi = bool((joy or {}).get('xizmat')) and 'xizmat' not in (bor.get('joy') or {})   # 4704
+                if xiz_yangi:
+                    bj = dict(bor.get('joy') or {}, xizmat=joy['xizmat'])
+                    bor['joy'] = bj if _joy_kurs(bj) else dict(bj, kurs=joy.get('kurs'))
+                    _mijoz_saqlash()
+                xiz_usd = _xiz_usd(_xiz_ol(bor.get('joy')), _joy_kurs(bor.get('joy')))
                 if (joy or {}).get('p') and not (bor.get('joy') or {}).get('p'):   # 6513
                     bor['joy'] = {**(bor.get('joy') or {}), 'p': joy['p']}
                     _mijoz_saqlash()
@@ -18550,9 +18638,9 @@ def _mijoz_buyurtma_yoz(uid, order, num, qolgan_nums, ism, tel, joy, til='', son
                 # 3301: zaxira — mijoz yuborgan tarkib edi · 3499: sayt zaxirasidan kelgan yozuv (manba 'sayt') — tarkib va jami
                 # server hisobidan bir marta (zaxiradagi jami / havola narxi mijoz tomonidan kelgan bo'lishi mumkin edi)
                 if (((kel or {}).get('_farq') or (bor.get('manba') == 'sayt' and not bor.get('jami_server'))
-                     or (vch and not bor.get('vch')))
+                     or (vch and not bor.get('vch')) or xiz_yangi)
                         and bor.get('holat') == 'kutilmoqda' and not bor.get('sovga')):
-                    bor.update(tovar=tovar, jami=None if (not narxlar or any(n is None for n in narxlar)) else round(sum(narxlar), 2),
+                    bor.update(tovar=tovar, jami=None if (not narxlar or any(n is None for n in narxlar)) else round(sum(narxlar) + xiz_usd, 2),
                                jami_server=1, **({'vch': vch, 'vch_kod': kel['_vkod']['kod']} if vch else {}))
                     _mijoz_saqlash()
                     _mijoz_sync_belgila('b', uid, order)
@@ -18561,7 +18649,8 @@ def _mijoz_buyurtma_yoz(uid, order, num, qolgan_nums, ism, tel, joy, til='', son
                 _VAUCHER_ISHLATGAN.add(str(uid))
             m['buyurtma'].insert(0, {
                 'order': order, 'ts': time.time(), 'holat': 'kutilmoqda', 'tovar': tovar,
-                'jami': None if (not narxlar or any(n is None for n in narxlar)) else round(sum(narxlar), 2),
+                'jami': None if (not narxlar or any(n is None for n in narxlar))
+                else round(sum(narxlar) + _xiz_usd(_xiz_ol(joy), _joy_kurs(joy)), 2),   # 4704
                 'tur': joy.get('tur') or '', 'ism': ism, 'tel': tel, 'til': til if til in ('uz', 'ru') else '',
                 'nik': re.sub(r'[^\w.]', '', str(nik or ''))[:40], 'joy': dict(joy or {}),
                 **({'foto': str(foto)[:300]} if _FOTO_RE.match(str(foto or '')) else {}),   # 3851
@@ -19659,6 +19748,7 @@ def _admin_buyurtma_dict(u, b):
             'tolov': 'naqd' if _naqdmi(b) else '',   # 3420
             'yetkazish': b.get('yetkazish') or 0, 'jonatildi': bool(b.get('jonatildi')),   # 3312
             'arxiv': int(b.get('arxiv') or 0),   # 4437: admin «Arxiv»ga olgan vaqt (0 — yo'q)
+            'kurs': _joy_kurs(b.get('joy')) or None,   # 4704: tahrirda so'mli xizmat buyurtma kursida hisoblanadi
             **_arenda_javob(b),
             'sinov': bool(b.get('sinov')),   # 3394: 🧪 SINOV — saytda belgi, sanoqqa kirmaydi
             'joy': _admin_joy(b), 'foto': b.get('foto') or '',   # 3851: manzil (BTS / EMU matni, Yandex nuqta) · mijoz rasmi
@@ -19732,9 +19822,21 @@ def _tahrir_yetkazish(data, b):
     return (y if y else 0), j
 
 
-def _tahrir_qoy(uid, order, nusxa, tovar, yetk=None):
+def _tahrir_xizmat(data, b):
+    """4704: (xizmatlar, kurs) — saytdan kelgani; kelmasa yozuvdagi. kurs — yozuvda kurs yo'q bo'lsa admin saytidagi (so'mli xizmatni $ ga
+    o'tkazish uchun). Buzuq ro'yxat yoki so'mli xizmatga kurs yo'q — None."""
+    joy = b.get('joy') or {}
+    xiz = _xiz_ol(joy) if data.get('xizmat') is None else _xiz_toza(data.get('xizmat'))
+    if xiz is None:
+        return None
+    kurs = _joy_kurs(joy) or _joy_kurs(data)
+    return None if _xiz_som(xiz) and not kurs else (xiz, kurs)
+
+
+def _tahrir_qoy(uid, order, nusxa, tovar, yetk=None, xizmat=None):
     """Bitta qulf ostida yangi tarkib yoziladi. nusxa — o'qilgan paytdagi tovar (orada boshqa o'zgarish bo'lsa — 'band').
     3312: yetk — (yetkazish $, jonatildi): yetkazish jamiga qo'shiladi (e'lon emas — qoldiqqa tegmaydi).
+    4704: xizmat — (_tahrir_xizmat natijasi) — u ham jamiga; None — yozuvdagi qoladi.
     Qaytaradi (kod, buyurtma nusxasi): 'ok' · 'bekor' · 'band' · 'topilmadi'."""
     with _MIJOZ_LOCK:
         b = next((x for x in _mijoz_ol(uid)['buyurtma'] if x.get('order') == order), None)
@@ -19762,8 +19864,11 @@ def _tahrir_qoy(uid, order, nusxa, tovar, yetk=None):
                 if abs(x['narx'] - float(ar['usd'])) > 0.001:
                     k = float(b['joy'].get('kurs') or 0)
                     b['joy'] = dict(b['joy'], arenda=dict(ar, usd=x['narx'], som=int(-(-(x['narx'] * k) // 1000)) * 1000))
+        xiz, kurs = xizmat or (_xiz_ol(b.get('joy')), _joy_kurs(b.get('joy')))
+        if xiz != _xiz_ol(b.get('joy')):   # 4704: hammasi o'chirilsa — [] (havoladagisi qayta qo'shilmasin)
+            b['joy'] = dict(b.get('joy') or {}, xizmat=xiz, **({'kurs': kurs} if kurs else {}))
         t = sum(x['narx'] * x['soni'] for x in tovar)
-        b['jami'] = round(t - min(float(b.get('vch') or 0), t) + y, 2)   # 3637: vaucher tahrirdan keyin ham ayiriladi
+        b['jami'] = round(t - min(float(b.get('vch') or 0), t) + y + _xiz_usd(xiz, kurs), 2)   # 3637: vaucher tahrirdan keyin ham ayiriladi
         if tovar and b['jami'] == 0:   # 3633: admin narxni 0 qildi — sovg'a (🎁 sarlavha, mijozga to'lov tugmasiz chek)
             b['sovga'] = True
         elif b.get('sovga') and b['jami'] > 0:
@@ -19811,6 +19916,8 @@ def _tahrir_bolak(b):
         q += [(f'{i}. ', False, ''), (str(x.get('nom') or '—'), True,
                                        f'https://t.me/{BOT_USERNAME}?startapp=elon_{num}' if num.isdigit() else ''),
               (f' · №{num} · {s}\n', False, '')]
+    for x in _xiz_ol(b.get('joy')):   # 4704
+        q += [('➕ ', False, ''), (x['nom'], True, ''), (f' · {_xiz_summa_s(x)}\n', False, '')]
     if b.get('yetkazish'):   # 3312
         q += [('🚚 ', False, ''), ('Yetkazish puli', True, ''), (f": {b['yetkazish']:g}$\n", False, '')]
     if b.get('jonatildi'):
@@ -19930,7 +20037,7 @@ def _tahrir_store(uid, eski, b):
 
 async def admin_buyurtma_tahrir_endpoint(request):
     """3306: admin saytdan buyurtma tarkibini o'zgartiradi. {initData (FAQAT ADMIN_ID), uid, order, tovar: [{num, soni, narx}],
-    yetkazish ($, 0 — yo'q), jonatildi (3312; kelmasa — o'zgarmaydi)} —
+    yetkazish ($, 0 — yo'q), jonatildi (3312; kelmasa — o'zgarmaydi), xizmat [{nom, summa, val}], kurs (4704; kelmasa — o'zgarmaydi)} —
     yangi to'liq tarkib (yo'q tovar — o'chiriladi, yangi raqam — Store'dan qo'shiladi). Bekor qilingan — 409. Mijozga xabar YO'Q.
     Tarkib o'zgarmagan bo'lsa ham Store'ga qayta yoziladi (oldingi saqlashda Apps Script javob bermagan bo'lsa — takror xavfsiz).
     Javob: {ok, store (Apps Script yozdimi), xabar ('tahrir' | 'yangi' | 'xato' | '-'), buyurtma}."""
@@ -19952,14 +20059,15 @@ async def admin_buyurtma_tahrir_endpoint(request):
         if b.get('holat') == 'bekor':
             return web.json_response({'error': 'bekor', 'holat': 'bekor'}, status=409)
         yetk = _tahrir_yetkazish(data, b)
-        if yetk is None:
+        xizmat = _tahrir_xizmat(data, b)   # 4704
+        if yetk is None or xizmat is None:
             return web.json_response({'error': 'parametr'}, status=400)
         tovar, yoq = await blok(_tahrir_tovar, nusxa, kirish)
         if yoq:
             return web.json_response({'error': 'topilmadi', 'nums': yoq}, status=400)
         xabar = '-'
-        if tovar != nusxa or yetk != (b.get('yetkazish') or 0, bool(b.get('jonatildi'))):
-            kod, b = await blok(_tahrir_qoy, mid, order, nusxa, tovar, yetk)
+        if tovar != nusxa or yetk != (b.get('yetkazish') or 0, bool(b.get('jonatildi'))) or xizmat[0] != _xiz_ol(b.get('joy')):
+            kod, b = await blok(_tahrir_qoy, mid, order, nusxa, tovar, yetk, xizmat)
             if kod == 'topilmadi':
                 return web.json_response({'error': 'Topilmadi'}, status=404)
             if kod in ('bekor', 'band'):
