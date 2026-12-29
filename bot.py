@@ -2201,18 +2201,19 @@ def keyingi_belgi(url):
     return url + ':' + KEYINGI_BELGI_LAYER
 
 
-KANAL_LOGO = False
+def post_logo(joy):
+    """Owner #4968: TashComp postining 1-rasmi logotipli (begonalar ko'radi), kanal — logotipsiz."""
+    return joy == 'tc'
 
 
-def belgi_src(elon):
+def belgi_src(elon, joy='kanal'):
     """{toza rasm manzili: belgili manzil} — kanal postining rich rasmlari uchun (rich_media rasm_src).
     BUGUN148: 2+ rasm bo'lsa 1-rasmga «suring» belgisi ham (keyingi_belgi)."""
     joylar = rasm_joylari(elon)
     muhr = muhr_kerak(elon)
     tr = SUV_BELGI_TR if muhr else KANAL_RASM_TR   # muhr yozuvi (fs-200) w-1600 uchun o'lchangan
     # Owner #4107 (2026-12-24): logo va «suring» faqat 1-rasmda; qolganlari toza asl rasm — mijoz yaqinlashtirib ko'rsin
-    # Owner 2026-12-29 (6310): kanal va TashComp'ga logotipsiz — logo faqat OLX / Listee rasmida (KANAL_LOGO)
-    src = {t: belgili(t, j if i == 0 and KANAL_LOGO else 'yoq', tr) for i, (t, j) in enumerate(joylar)}
+    src = {t: belgili(t, j if i == 0 and post_logo(joy) else 'yoq', tr) for i, (t, j) in enumerate(joylar)}
     if len(joylar) >= 2:
         src[joylar[0][0]] = keyingi_belgi(src[joylar[0][0]])
     if muhr:   # 3421: sotilgan (donalik) — hamma rasmda «SOTILDI» muhri; manzil o'zgaradi → eski file_id ishlatilmaydi
@@ -2295,7 +2296,7 @@ def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=Fals
     belgi=True (A26) — kanal posti: rasmlarda suv belgisi (rasm_src berilmagan bo'lsa).
     yonalish (2026-10-07, ALOQA) — postdagi kanal shu yo'nalishniki; None — e'lonning asosiy yo'nalishi (post_yonalish)."""
     if belgi and rasm_src is None:
-        rasm_src = belgi_src(elon)
+        rasm_src = belgi_src(elon, joy)
     num = int(float(elon.get('num', 0) or 0))
     model = models_by_id.get(str(elon.get('specId', '') or ''), {}) if isinstance(models_by_id, dict) else {}
     name = html_escape(elon_nomi(elon, model, 'uz'))   # G12: e'lonning o'z nomi (bo'lmasa model), yozilganidek (BUGUN17)
@@ -2976,7 +2977,7 @@ def kanal_rich(elon, models, kollaj=False, yonalish=None, joy='kanal'):
     elon, k = _rasmturi_elon(elon, joy)
     kollaj = kollaj or k
     rasmlar = images_of(elon)[:10]
-    manbalar = kanal_manbalari(elon)
+    manbalar = kanal_manbalari(elon, joy)
     if kollaj:
         rasmlar, manbalar = rasmlar[:4], manbalar[:4]
     if rasmlar and len(set(rasmlar)) == len(rasmlar) and all(m in _URL_FID for m in manbalar):
@@ -3679,7 +3680,7 @@ def build_toplam_html(items, models_by_id, kollaj=False, birlash=True):
         r = rasm_joylari(e)
         if r and r[0][0] not in rasmlar:
             rasmlar.append(r[0][0])
-            src[r[0][0]] = belgili(r[0][0], r[0][1] if len(rasmlar) == 1 and KANAL_LOGO else 'yoq', KANAL_RASM_TR)
+            src[r[0][0]] = belgili(r[0][0], 'yoq', KANAL_RASM_TR)
     tur = karta_rasmturi('kanal', [_gnum(e) for e in items])
     if tur == 'bitta' and len(rasmlar) > 1:
         u = birlashtir(rasmlar, birlash)
@@ -4474,7 +4475,7 @@ def _guruh_media_tur(tur, bolimlar, birlash):
     return (birinchi if len(birinchi) > 5 else [y for x in r for y in x[:2]])[:10], False
 
 
-def guruh_media(rasmlar, bolimlar, birlash=True, tur=''):
+def guruh_media(rasmlar, bolimlar, birlash=True, tur='', joy='kanal'):
     """Post tepasi. rasmlar — guruhning o'z rasmi (#nb= bilan) bo'lsa o'sha; bo'lmasa a'zolar rasmidan: 2–3 ta — birlashtirilgan
     (old, keyin orqa), 4 ta — kollaj, 5 ta — svayp (old va orqasi), 6+ — svayp (har biridan bitta, 10 tagacha); bir necha model — har rasmda har modeldan bittadan.
     (HTML, rasm soni)."""
@@ -4510,7 +4511,7 @@ def guruh_media(rasmlar, bolimlar, birlash=True, tur=''):
     for u, belgi in juft:
         if u and u not in out:
             out.append(u)
-            src[u] = belgili(u, belgi if len(out) == 1 and KANAL_LOGO else 'yoq', KANAL_RASM_TR)
+            src[u] = belgili(u, belgi if len(out) == 1 and post_logo(joy) else 'yoq', KANAL_RASM_TR)
     out = out[:10]
     return rich_media(out, kollaj and (len(out) == 4 or (bool(tur) and len(out) > 1)), src), len(out)
 
@@ -4532,7 +4533,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
         rasmlar = _guruh_rasmlar((_ELON_CACHE.get('guruhlar') or {}).get(gid.pop())) if len(gid) == 1 else []
     bolimlar = guruh_bolimlari(azolar, models)
     media, media_n = guruh_media(rasmlar, guruh_bolimlari(faol, models) if faol else bolimlar, birlash,
-                                 karta_rasmturi(joy, [_gnum(e) for e in azolar]))
+                                 karta_rasmturi(joy, [_gnum(e) for e in azolar]), joy)
 
     uz, ru = _guruh_nomi(g, azolar, models, 'uz'), _guruh_nomi(g, azolar, models, 'ru')
     sarlavha = html_escape(uz) + (f' / {html_escape(ru)}' if ru and ru != uz else '')
@@ -4893,7 +4894,7 @@ def kanal_kor(num, yonalish=None, joy='kanal', almash=None, karta=None):
             return build_toplam_html(azolar, models)
         e2, m2 = _karta_ustiga(elon, models, 'tc' if joy == 'tc' else 'kanal')
         e2, k = _rasmturi_elon(e2, joy)
-        return build_rich_html(e2, m2, premium=False, yonalish=yon, almash=al, kollaj=k)
+        return build_rich_html(e2, m2, premium=False, yonalish=yon, almash=al, kollaj=k, belgi=True, joy=joy)
     asl = yasa({})
     return {'html': post_shablon(asl, azolar, joy, almash), 'error': '', 'azo': [_gnum(e) for e in azolar],
             'shablon': [q for q, b, o in POST_SHABLON if b + q + o in asl]}
@@ -10239,9 +10240,9 @@ def _fid_h(manba):
     return hashlib.sha1(manba.encode('utf-8')).hexdigest()[:12]
 
 
-def kanal_manbalari(elon):
+def kanal_manbalari(elon, joy='kanal'):
     """Kanal posti rasmlari — Telegram yuklaydigan manzillar (logo; 2+ rasmda 1-si «suring» belgili), ≤10."""
-    src = belgi_src(elon)
+    src = belgi_src(elon, joy)
     return [src.get(u, u) for u in images_of(elon)[:10]]
 
 
