@@ -50,11 +50,15 @@ async def sinov():
     assert not bot._ochiq_eslatma_ish(H + 2 * D) and len(tg) == 1               # 4845: chorshanba — yo'q
     usul, p = tg[0]
     assert usul == 'sendMessage' and p['chat_id'] == bot.ADMIN_ID
-    t = p['text']
+    # 4687: bitta qisqa xabar — son (yangisi bilan) + saytdagi ro'yxat; batafsil matn va tugmalar — _ochiq_matn_klava
+    assert p['text'] == '📋 Ochiq buyurtmalar: 3 ta', p
+    och = p['reply_markup']['inline_keyboard']
+    assert len(och) == 1 and och[0][0]['web_app']['url'] == bot.SAYT_URL + '?p=buyurtma', och
+    t, klava = bot._ochiq_matn_klava(r, bot._ochiq_xaridorsiz())
     assert t.index('🔴 №S3CZVC') < t.index('№SV7R3L') and '🔴 №SV7R3L' not in t and 'Xaridor yozilmagan — 1' in t, t
-    kl = p['reply_markup']['inline_keyboard']
+    kl = klava['inline_keyboard']
     assert [x['callback_data'] for x in kl[0]] == ['bo:y:111:S3CZVC', 'bo:b:111:S3CZVC'], kl
-    msg = {'message_id': 5, 'reply_markup': p['reply_markup']}
+    msg = {'message_id': 5, 'reply_markup': klava}
     # 📦 → yopildi, Store/Ombor sotuvi, qator olib tashlanadi
     await bot.ochiq_tugma(bot.ADMIN_ID, msg, 'bo:y:111:S3CZVC')
     b = bot._MIJOZ['111']['buyurtma'][0]

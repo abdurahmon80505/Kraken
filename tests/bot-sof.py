@@ -45,7 +45,10 @@ def sinov(nom, shart, sabab=''):
 
 
 RASM = '["https://ik.imagekit.io/x/a.jpg", "https://ik.imagekit.io/x/b.jpg"]'
-MODELS = {'ch45': {'id': 'ch45', 'series': 'zaryad', 'nameUz': 'Nano 45W', 'brand': 'Anker', 'mos': 'phone'}}
+MODELS = {
+    'ch45': {'id': 'ch45', 'series': 'zaryad', 'nameUz': 'Nano 45W', 'brand': 'Anker', 'mos': 'phone'},
+    'kab1': {'id': 'kab1', 'series': 'zaryad', 'nameUz': 'Baseus Type-C kabel', 'brand': 'Baseus', 'mos': 'phone'},   # 6519: nomi umumiy bo'lsa — guruh posti, aralash to'plam emas
+}
 LOG, SOROV = [], []
 
 
@@ -55,7 +58,7 @@ def muhit(idlar, yoqiq=True, asosiy=False):
     bot.MAIN_KANALLAR = {'*': '@x'} if asosiy else {}
     bot._ELON_CACHE['series'] = [{'key': 'zaryad', 'type': 'accessory', 'labelUz': 'Zaryadlovchilar'}]
     bot._ELON_CACHE['models'] = dict(MODELS)
-    bot._ELON_CACHE['by_num'] = {str(n): {'num': n, 'specId': 'ch45', 'price': 10 + n % 10, 'status': 'active',
+    bot._ELON_CACHE['by_num'] = {str(n): {'num': n, 'specId': 'kab1' if n == 304 else 'ch45', 'price': 10 + n % 10, 'status': 'active',
                                           'images': RASM, 'channel_message_id': v} for n, v in idlar.items()}
     bot._ELON_CACHE['time'] = 1.0
     bot.GURUH = {'id': -1001234567890, 'post': 12, 'kollaj': 16}

@@ -124,7 +124,11 @@ def _yangi():
 
 
 def _buy(uid, order):
-    r = asyncio.run(bot.buyurtma_endpoint(_So({
+    async def ish(sorov):   # 6513: adminga xabar javobdan keyin, fonda ketadi — u ham tugashini kutamiz
+        javob = await bot.buyurtma_endpoint(sorov)
+        await asyncio.gather(*list(bot._BUYURTMA_FON))
+        return javob
+    r = asyncio.run(ish(_So({
         'initData': _imzo(uid), 'num': '261', 'nums': ['261', '262'], 'order': order, 'name': 'Sinov', 'phone': '+998 90 123 45 67',
         'tur': 'emu', 'manzil': 'Toshkent, Chilonzor', 'kurs': 12700})))
     return r.status, json.loads(r.text)
@@ -153,7 +157,8 @@ def t_admin():
 def t_mijoz():
     _yangi()
     kod, j = _buy(MIJOZ, 'MIJ001')
-    assert kod == 200 and j.get('ok') and j.get('xabar') is True and 'sinov' not in j, (kod, j)
+    assert kod == 200 and j.get('ok') and j.get('ck') and j.get('usd') == 50 and 'sinov' not in j, (kod, j)
+    assert len(admin_xabar) == 1, admin_xabar   # 6513: xabar javobda emas — haqiqatan ketgani tekshiriladi
     assert not admin_xabar[0].startswith('🧪'), admin_xabar
     b = _b(MIJOZ, 'MIJ001')
     assert 'sinov' not in b, b
