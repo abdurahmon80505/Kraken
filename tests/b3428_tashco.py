@@ -49,7 +49,9 @@ by = {'10': e(10, '4', 'A', tashco='telefon'), '11': e(11, '4', 'B', tashco='tel
 h['log']['11'] = time.time() - 3 * 86400          # 3 kun oldin — hali mumkin emas
 nv = bot.tashco_navbat(h, by)
 assert [x[2] for x in nv['telefon']] == ['10'], nv['telefon']
-assert [x[2] for x in nv['aksessuar']] == ['15']
+assert nv['aksessuar'] == [], "#4726: hech chiqmagan aksessuar o'zi chiqmaydi"
+h['log']['15'] = time.time() - 60 * 86400         # bir marta chiqqani — navbatga qaytadi
+assert [x[2] for x in bot.tashco_navbat(h, by)['aksessuar']] == ['15']
 h['log']['11'] = time.time() - 8 * 86400          # 8 kun — yana mumkin, lekin hech yuborilmagani oldin
 assert [x[2] for x in bot.tashco_navbat(h, by)['telefon']] == ['10', '11']
 by17 = dict(by, **{'17': e(17, '4', 'H', tashco='telefon', postsiz=1)})
@@ -64,13 +66,13 @@ assert bot.tashco_tanla(h, nv) == ('10', 'telefon')
 h['b']['telefon']['n'] = 1
 assert bot.tashco_tanla(h, nv) is None
 
-# jadval vaqti: 5 ta, 09–21 → 10:12, 12:36, 15:00, 17:24, 19:48
+# jadval vaqti: 5 ta, 09–23 (6519) → 10:24, 13:12, 16:00, 18:48, 21:36
 h2 = bot._tc_sukut()
-assert [bot._tc_soat(x) for x in bot._tc_slotlar(h2)] == ['10:12', '12:36', '15:00', '17:24', '19:48']
+assert [bot._tc_soat(x) for x in bot._tc_slotlar(h2)] == ['10:24', '13:12', '16:00', '18:48', '21:36']
 
 # tozalash: noto'g'ri holat — sukut / chegarada
-t = bot._tc_tozala({'kun': 99, 'bosh': 22, 'oxir': 5, 'b': {'telefon': {'on': 0, 'n': 50, 'u': 'b'}, 'yoq_bolim': {}}})
-assert t['kun'] == 5 and (t['bosh'], t['oxir']) == (9, 21) and t['b']['telefon'] == {'on': 0, 'n': 5}
+t = bot._tc_tozala({'v': 2, 'kun': 99, 'bosh': 22, 'oxir': 5, 'b': {'telefon': {'on': 0, 'n': 50, 'u': 'b'}, 'yoq_bolim': {}}})
+assert t['kun'] == 60 and (t['bosh'], t['oxir']) == (9, 23) and t['b']['telefon'] == {'on': 0, 'n': 50}, t   # #4072: kunlik chegara 5 emas, 60
 assert 'yoq_bolim' not in t['b']
 
 # TashkentComp'dan kelgan xabar — bot jim (username katta-kichik harf farqsiz)
@@ -129,15 +131,19 @@ bot.tashco_yukla = lambda: True
 assert bot._tc_amal('yoq') == (False, '') and not bot._TC_JOY['h']['yoq'], 'sinovsiz yoqilmasin'
 assert bot._tc_amal('kor') == (False, '') and not bot._TC_JOY['h']['korildi'], "sinovsiz «Ko'rdim» ishlamasin"
 bot._ELON_CACHE['by_num'] = {'15': by['15']}
+bot._TC_JOY['h']['log']['15'] = time.time() - 60 * 86400   # #4726: aksessuar — faqat oldin chiqqani navbatda
 n = len(so_rov)
 bot.tashco_bir()
 ish = bot._TC_JOY['h']['ish']
 assert ish['num'] == 15 and ish['holat'] == 'kut' and len(so_rov) == n, (ish, bot._TC_JOY['izoh'])
 bot.tashco_bir()
 assert 'navbatida' in bot._TC_JOY['izoh'], 'navbatda ish bor — ikkinchisi qo\'yilmasin'
+# 4815 / 6310: post avval NUSXA guruhning bo'lim mavzusiga, Jasur shuni forward qiladi
+bot._TC_JOY['h']['klon'] = {'id': -100777, 'm': {'aksessuar': 5, 'telefon': 6}}
 v = bot.tashco_ish_ber()['ish']
+assert len(so_rov) == n + 1 and so_rov[-1][0] == 'sendRichMessage' and (so_rov[-1][1]['chat_id'], so_rov[-1][1]['message_thread_id']) == (-100777, 5), so_rov[n:]
 assert v['num'] == 15 and v['nishon'] == '@TashkentComp' and v['thread'] == 917420 and v['usul'] == 'f', v
-assert (v['kanal'], v['kanal_mid']) == (bot.tashco_klon_id(), 77) and 'matn' not in v and 'rasmlar' not in v, v
+assert (v['kanal'], v['kanal_mid']) == (-100777, 77) and 'matn' not in v and 'rasmlar' not in v, v
 assert bot.tashco_ish_ber()['ish'] is None, 'bitta ish ikki marta berilmasin'
 assert not bot.tashco_natija('99', 5, 'b')['ok'], 'boshqa raqam natijasi qabul qilinmasin'
 bot.tashco_natija('15', 501, 'b')
@@ -156,21 +162,21 @@ h['yoq'] = True   # eski holatda yoqilgan qolgan bo'lsa ham
 bot._ELON_CACHE['by_num'] = {'15': by['15'], '10': by['10']}
 h['bosh'], h['oxir'] = 0, 24
 bot._tc_soniya = lambda: 86000
-h['oxirgi'][-1][0] -= 3600
+h['oxirgi'][-1][0] -= bot._tc_oraliq()
 bot.tashco_tick()
 assert not h['ish'], "3452: avto o'chiq — Jasurga ish qo'yilmasin"
-h['oxirgi'][-1][0] += 3600
+h['oxirgi'][-1][0] += bot._tc_oraliq()
 # quyidagi avtomat kodi turibdi (TASHCO_AVTO=True qilinsa qaytadi) — shuni tekshiradi
 bot.TASHCO_AVTO = True
 h['yoq'] = False
 assert bot._tc_amal('yoq')[0] and h['korildi'] and h['yoq']
-# avtomat: 30 daqiqa oraliq, keyin Jasurga ish
+# avtomat: sozlamadagi oraliq (6519, sukut 75 daqiqa), keyin Jasurga ish
 bot._ELON_CACHE['by_num'] = {'15': by['15'], '10': by['10']}
 h['bosh'], h['oxir'] = 0, 24
 bot._tc_soniya = lambda: 86000
 bot.tashco_tick()
-assert not h['ish'], '30 daqiqa ichida ikkinchisi yo\'q'
-h['oxirgi'][-1][0] -= 3600
+assert not h['ish'], 'oraliq ichida ikkinchisi yo\'q'
+h['oxirgi'][-1][0] -= bot._tc_oraliq()
 bot.tashco_tick()
 assert h['ish']['num'] == 10 and h['ish']['k'] == 'telefon', h['ish']
 # xato natija — bugun qayta urinilmaydi; eskirgan ish bekor
@@ -183,11 +189,11 @@ assert bot._tc_ish_eskir(h) and not h['ish']
 bot._tc_ish_qoy(h, 10, 'telefon', 'avto')
 h['ish'].update(holat='berildi', bt=time.time() - bot.TASHCO_ISH_BERILDI - 1)
 assert bot._tc_ish_eskir(h) and not h['ish']
-# kunlik chegara — 5 dan oshmaydi
-assert bot._tc_tozala({'kun': 9})['kun'] == 5
-for _ in range(9):
+# kunlik chegara — 60 dan oshmaydi (#4072)
+assert bot._tc_tozala({'kun': 99})['kun'] == 60
+for _ in range(70):
     bot._tc_amal('kun+')
-assert h['kun'] <= 5
+assert h['kun'] == 60, h['kun']
 kb = bot._tc_bugun(h)
 kb['s'] = h['kun']
 h['oxirgi'][-1][0] -= 7200

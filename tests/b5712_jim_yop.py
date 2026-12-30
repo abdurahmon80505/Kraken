@@ -116,13 +116,13 @@ async def main():
     # 4. eski «Yo'lda» tugmasi — yopilgan buyurtmaga savol yo'q
     tg0 = len(CHAQ['tg'])
     await bot.buyurtma_yolda_soroq(bot.ADMIN_ID, 55, f'bh:yolda:{UID}:{ORD}')
-    savol = [p for m, p in CHAQ['tg'][tg0:] if "yo'lga chiqaryapsizmi" in str(p.get('text', ''))]
-    sinov('yopilgan buyurtma — «yo\'lga chiqaryapsizmi?» yo\'q', not savol and CHAQ['holat_tugma'] == 1, f'{savol} {CHAQ["holat_tugma"]}')
+    savol = [p for m, p in CHAQ['tg'][tg0:] if 'taksi havolasi yoki chek rasmini yuboring' in str(p.get('text', ''))]
+    sinov('yopilgan buyurtma — chek savoli yo\'q', not savol and CHAQ['holat_tugma'] == 1, f'{savol} {CHAQ["holat_tugma"]}')
     # 4b. nazorat: to'langan buyurtmaga savol bor
     bot._MIJOZ[UID]['buyurtma'].append({'order': 'SAAAA1', 'ts': 1, 'holat': 'tolandi', 'tur': 'yandex', 'tovar': [], 'yetkaz': {}})
     tg0 = len(CHAQ['tg'])
     await bot.buyurtma_yolda_soroq(bot.ADMIN_ID, 56, f'bh:yolda:{UID}:SAAAA1')
-    savol = [p for m, p in CHAQ['tg'][tg0:] if "yo'lga chiqaryapsizmi" in str(p.get('text', ''))]
+    savol = [p for m, p in CHAQ['tg'][tg0:] if 'taksi havolasi yoki chek rasmini yuboring' in str(p.get('text', ''))]
     sinov('nazorat: to\'langan buyurtma — savol bor', len(savol) == 1, CHAQ['tg'][tg0:])
     # 5. Sheets'ga yozilmasa — adminga bitta ogohlantirish
     bot._kk_sheet = lambda *a, **k: None   # eski Apps Script (amal yo'q) — javobda ok yo'q

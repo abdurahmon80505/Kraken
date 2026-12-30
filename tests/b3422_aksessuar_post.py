@@ -44,11 +44,11 @@ sarlavha = h.split('</p>', 1)[0]
 assert '⌨️ Apex Pro' in sarlavha and '#keyboard #1' in sarlavha, sarlavha
 assert 'OLED' not in sarlavha and '📝' not in sarlavha, 'izoh nom tagida qolmasin'
 assert '#accessory' not in h
-i_spec, i_izoh = h.index('Texnik xarakteristika'), h.index('<blockquote expandable>📝 Izoh')
-assert i_spec < i_izoh < h.index('Holati'), 'izoh — xarakteristikadan keyin, holatdan oldin'
-blok = h[i_izoh:h.index('</blockquote>', i_izoh)]
+i_spec, i_izoh = h.index('Texnik xarakteristika'), h.index('<details><summary>📝 Izoh')   # 4899: yopiq blok
+assert h.index('Holati') < i_spec < i_izoh < h.index('Sotib olish'), 'izoh — xarakteristikadan keyin, tugmadan oldin (6519: holati — xarakteristikadan oldin)'
+blok = h[i_izoh:h.index('</details>', i_izoh)]
 assert 'OLED, simli' in blok and 'Примечание' in blok and 'mexanik' not in blok, blok
-assert '<blockquote' not in bot.build_rich_html(e(1, '1', 'Apex Pro'), models, premium=False), 'izohsiz — blok yo\'q'
+assert '📝 Izoh' not in bot.build_rich_html(e(1, '1', 'Apex Pro'), models, premium=False), 'izohsiz — blok yo\'q'
 
 _, matn, ent = bot.build_elon(e(1, '1', 'Apex Pro', 'OLED, simli'), models)
 assert matn.startswith('⌨️ Apex Pro') and '#keyboard #1' in matn, matn[:60]

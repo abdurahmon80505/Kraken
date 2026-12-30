@@ -211,19 +211,20 @@ def yozish(**m):
 print('— tugmalar: faqat keyingi bosqich')
 b2 = ['21', '22']
 kl = bot._buyurtma_klava(MIJOZ, 'TB00', 'kutilmoqda', b2)
-sinov("kutilmoqda: ✅ To'lov keldi + «to'lovni kutmay»", holat_cb(kl) == [f'bh:tolandi:{MIJOZ}:TB00', f'bh:yolda:{MIJOZ}:TB00'], repr(kl))
+sinov("kutilmoqda: «Olganda to'laydi» + ✅ To'lov keldi (4895)", holat_cb(kl) == [f'bh:yolda:{MIJOZ}:TB00', f'bh:tolandi:{MIJOZ}:TB00']
+      and [t['text'] for t in tugma(kl)][:2] == ["Olganda to'laydi", "✅ To'lov keldi"], repr(kl))
 sinov('kutilmoqda: bitta «❌ Buyurtmani bekor qilish» (4868)', [t.get('callback_data', '') for t in tugma(kl) if t.get('callback_data', '').startswith(('bron_och:', 'bkb:'))] == [f'bkb:s:{MIJOZ}:TB00'], repr(kl))
 kl = bot._buyurtma_klava(MIJOZ, 'TB00', 'tolandi', b2)
 sinov("to'landi: faqat 🚚 Yo'lda, bron tugmasi yo'q (3304)", holat_cb(kl) == [f'bh:yolda:{MIJOZ}:TB00'] and 'bron_och' not in json.dumps(kl), repr(kl))
 kl = bot._buyurtma_klava(MIJOZ, 'TB00', 'yolda', b2)
 sinov("yo'lda: 📦 Yetkazildi + 🧾 Chek (3761), bron tugmasi yo'q (3304)", holat_cb(kl) == [f'bh:yetkazildi:{MIJOZ}:TB00', f'bh:yolda:{MIJOZ}:TB00'] and 'bron_och' not in json.dumps(kl), repr(kl))
 kl = bot._buyurtma_klava(MIJOZ, 'TB00', 'yetkazildi', b2)
-sinov("yetkazildi (3420): «✅ Yakunlandi — baho ixtiyoriy» (holat) + «🔕 Baho so'ramay yopish», bron yo'q",
+sinov("yetkazildi (4876.10): faqat «🔕 Baho so'ramay yopish», bron yo'q",
       [(t['text'], t['callback_data']) for t in tugma(kl) if 'callback_data' in t]
-      == [('✅ Yakunlandi — baho ixtiyoriy', 'bh:-'), ("🔕 Baho so'ramay yopish", f'bh:yopildi:{MIJOZ}:TB00')], repr(kl))
+      == [("🔕 Baho so'ramay yopish", f'bh:yopildi:{MIJOZ}:TB00')], repr(kl))
 kl = bot._buyurtma_klava(MIJOZ, 'TB00', 'yopildi', b2)
-sinov("yopildi (3420): «✅ Yakunlandi» (holat, bosqich yo'q) + «Mijozga yozish» eng pastda (3641), bron yo'q",
-      len(tugma(kl)) == 2 and 'url' in tugma(kl)[1] and tugma(kl)[0] == {'text': '✅ Yakunlandi', 'callback_data': 'bh:-'}, repr(kl))
+sinov("yopildi (4895): bosqich ham, holat tugmasi ham yo'q — faqat «Mijozga yozish»",
+      len(tugma(kl)) == 1 and 'url' in tugma(kl)[0] and tugma(kl)[0]['text'] == 'Mijozga yozish', repr(kl))
 kl = bot._buyurtma_klava(MIJOZ, 'TB00', 'bekor', b2)
 sinov('bekor: holat 📍 (bosqich tugmasi yo\'q)', not holat_cb(kl) or holat_cb(kl) == ['bh:-'], repr(kl))
 sinov('✔️ tugma yo\'q (bajarilgani — matnda)', not any('✔️' in t['text'] for h in bot._HOLAT_TARTIB for t in tugma(bot._buyurtma_klava(MIJOZ, 'TB00', h, b2))))
@@ -296,7 +297,7 @@ yangi('TB01', 'tolandi')
 bosish(f'bh:yolda:{MIJOZ}:TB01')
 sorq = sorov('sendMessage')
 sinov('holat surilmadi', yozuv('TB01')['holat'] == 'tolandi', repr(yozuv('TB01')))
-sinov('savol: 🚕 / 🧾 + O\'tkazib yuborish + buyurtmaga reply', len(sorq) == 1 and '🚕 taksi havolasi' in sorq[0]['text'] and '🧾 BTS cheki' in sorq[0]['text']
+sinov('savol: 🚕 / 🧾 + O\'tkazib yuborish + buyurtmaga reply', len(sorq) == 1 and 'taksi havolasi yoki chek rasmini yuboring' in sorq[0]['text']
       and sorq[0]['reply_parameters']['message_id'] == 50 and "O'tkazib yuborish" in json.dumps(sorq[0]['reply_markup'], ensure_ascii=False), repr(sorq))
 sinov('mijozga hali hech narsa', not yuborildi_mi(MIJOZ, ''), repr(SOROV))
 k = bot._yolda_kut_ol(ADMIN)
@@ -332,7 +333,7 @@ sinov('file_id mijozga sendPhoto', len(ph) == 2 and ph[0]['chat_id'] == MIJOZ an
 sinov("4266: Owner'ga mijoz ko'rgan rasm nusxasi", ph[1]['chat_id'] == ADMIN and ph[1]['photo'] == 'FID_YANGI'
       and yuborildi_mi(ADMIN, 'mijozga yetdi'), repr(ph))
 sinov('isbot: rasm, fid', b['holat'] == 'yolda' and b['yetkaz']['isbot']['tur'] == 'rasm' and b['yetkaz']['isbot']['fid'] == 'CHEK_FID', repr(b.get('yetkaz')))
-sinov('mijozga ⚠️ yo\'q', not yuborildi_mi(ADMIN, 'mijozga xabar bormadi'), repr(SOROV)[:300])
+sinov('mijozga ⚠️ yo\'q', not yuborildi_mi(ADMIN, 'bot mijozga yozolmaydi'), repr(SOROV)[:300])
 
 print('— rasm-fayl (document)')
 yangi('TB03', 'kutilmoqda')
@@ -370,12 +371,12 @@ MIJOZ_BLOK.add(MIJOZ)
 yangi('TB06', 'tolandi')
 bosish(f'bh:yolda:{MIJOZ}:TB06')
 yozish(text='https://taxi.yandex.uz/x')
-sinov('havola: ⚠️ adminga, holat saqlandi', yozuv('TB06')['holat'] == 'yolda' and yuborildi_mi(ADMIN, 'mijozga xabar bormadi'), repr(SOROV)[:300])
+sinov('havola: ⚠️ adminga, holat saqlandi', yozuv('TB06')['holat'] == 'yolda' and yuborildi_mi(ADMIN, 'bot mijozga yozolmaydi'), repr(SOROV)[:300])
 yangi('TB07', 'tolandi')
 bosish(f'bh:yolda:{MIJOZ}:TB07')
 yozish(photo=[{'file_id': 'CHEK2'}])
 b = yozuv('TB07')
-sinov('rasm: ⚠️ adminga, isbot yozildi', b['holat'] == 'yolda' and b['yetkaz']['isbot']['fid'] == 'CHEK2' and yuborildi_mi(ADMIN, 'mijozga xabar bormadi'), repr(b.get('yetkaz')))
+sinov('rasm: ⚠️ adminga, isbot yozildi', b['holat'] == 'yolda' and b['yetkaz']['isbot']['fid'] == 'CHEK2' and yuborildi_mi(ADMIN, 'bot mijozga yozolmaydi'), repr(b.get('yetkaz')))
 MIJOZ_BLOK.clear()
 
 print('— holat o\'zgargan')

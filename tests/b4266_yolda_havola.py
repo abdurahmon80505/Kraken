@@ -301,7 +301,7 @@ yangi('TC03', 'tolandi')
 bosish(f'bh:yolda:{MIJOZ}:TC03', matn='Buyurtma №TC03')
 yozish(text='https://taxi.yandex.uz/route/t3')
 ad = adminga()
-sinov('❌ bormadi + sabab, bitta xabar', len([1 for u, d in ad if 'xabar bormadi' in d.get('text', '')]) == 1
+sinov('❌ bormadi + sabab, bitta xabar', len([1 for u, d in ad if 'bot mijozga yozolmaydi' in d.get('text', '')]) == 1
       and any("botni to'xtatgan" in d.get('text', '') for u, d in ad) and not any('mijozga yetdi' in d.get('text', '') for u, d in ad), repr(ad)[:400])
 MIJOZ_BLOK.discard(MIJOZ)
 

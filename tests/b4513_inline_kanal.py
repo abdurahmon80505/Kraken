@@ -64,6 +64,8 @@ bot.elon_cache_hammasi = lambda: ({'331': ELON}, {'m1': MODEL})
 bot.inline_topish = lambda q, by, m: [ELON] if q.strip() in ('#331', '331') else []
 bot.rasm_navbatga = lambda urls: None
 bot._fid_jadvaldan = lambda e: None
+for k in bot.inline_kalitlari(ELON):
+    bot._RASM_FID[k] = 'FID'
 
 
 def natija(q):
@@ -76,25 +78,23 @@ n = natija('!#331')
 tek(len(n) == 1, '«!#331» — 1 natija')
 r = n[0] if n else {}
 imc = r.get('input_message_content', {})
-m = imc.get('message_text', '')
-tek('rich_message' not in imc, 'rich_message yo\'q (GramJS o\'qiy oladi)')
+rich = imc.get('rich_message') or {}
+m = rich.get('html', '')
+tek(bool(m) and 'message_text' not in imc, 'rich post (4703)')
 tek("E'lon №" not in m, 'eski qisqa karta matni emas')
 tek('Holati' in m and 'Состояние' in m and 'Narxi / Цена' in m, 'kanal posti matni: holati (2 tilda), narx')
 tek('#331' in m and 'Texnik xarakteristika' in m, 'kanal posti matni: teg, xarakteristika sarlavhasi')
-tek('<blockquote expandable>' in m and 'Ekran' in m and m.count('<blockquote') == m.count('</blockquote>'),
-    'xarakteristika — yig\'ilgan iqtibos')
-tek('\x01' not in m and '\x02' not in m and '<tg-' not in m and '<p>' not in m and '<details' not in m,
-    'rich teglari qolmagan')
-tek(imc.get('parse_mode') == 'HTML' and (imc.get('link_preview_options') or {}).get('show_above_text'),
-    'rasm — matn tepasida (katta)')
-kb = (r.get('reply_markup') or {}).get('inline_keyboard') or []
-matnlar = [b['text'] for q in kb for b in q]
-tek(any('Sotib olish' in t for t in matnlar) and any("Boshqa e'lonlar" in t for t in matnlar),
-    'tugmalar — kanal postidagidek')
-tek(all(b['url'].startswith('https://t.me/') for q in kb for b in q), 'tugma havolalari')
+blok = m.split('<details>')[1].split('</details>')[0] if m.count('<details>') == m.count('</details>') >= 1 else ''
+tek('Ekran' in blok and 'Ekran' not in m.replace(blok, ''), 'xarakteristika — yig\'ilgan blokda')
+tek('\x01' not in m and '\x02' not in m, 'ichki belgilar qolmagan')
+tek('FID' in str(rich.get('media')) and 0 <= m.find('tg://photo') < m.find('#331'), 'rasm — file_id bilan, matn tepasida')
+oxiri = bot._html.unescape(m[m.find('</details>'):])
+tek('Sotib olish' in oxiri and 'Saytimiz' in oxiri, 'tugmalar (4863) — kanal postidagidek, post ichida')
+hav = bot.re.findall(r'(?:href|url)="(https?://[^"]*)"', oxiri)
+tek(len(hav) >= 2 and all(u.startswith('https://t.me/') for u in hav), f'tugma havolalari {hav}')
 # kanal postidagi har matn qatori natijada bor (shablon bir xil — qaytib qolmasin)
-kanal = bot._tc_tg_html(bot.build_rich_html(ELON, {'m1': MODEL}, premium=False), chegara=4096)
-toza = lambda s: [q.strip() for q in bot._html.unescape(bot.re.sub(r'<[^>]+>', '', s)).split('\n')
+kanal = bot.build_rich_html(ELON, {'m1': MODEL}, premium=False)
+toza = lambda s: [q.strip() for q in bot._html.unescape(bot.re.sub(r'<[^>]+>', '\n', s)).split('\n')
                   if q.strip() and not q.startswith('🔗')]
 yoq = [q for q in toza(kanal) if q not in toza(m)]
 tek(not yoq, 'kanal posti matnining hamma qatori bor' + (f' (yo\'q: {yoq[:2]})' if yoq else ''))

@@ -53,6 +53,7 @@ RASM = '["https://ik.imagekit.io/x/a.jpg", "https://ik.imagekit.io/x/b.jpg", "ht
 MODELS = {
     'p10p': {'id': 'p10p', 'series': 'p10s', 'nameUz': 'Google Pixel 10 Pro', 'brand': 'Google'},
     'ch45': {'id': 'ch45', 'series': 'zaryad', 'nameUz': 'Nano 45W', 'brand': 'Anker', 'mos': 'phone'},
+    'kab1': {'id': 'kab1', 'series': 'zaryad', 'nameUz': 'Baseus Type-C kabel', 'brand': 'Baseus', 'mos': 'phone'},   # 6519: nomi umumiy bo'lsa — guruh posti, aralash to'plam emas
 }
 LOG, SOROV = [], []
 
@@ -65,7 +66,7 @@ def muhit(sheets_ok=True):
     bot._ELON_CACHE['by_num'] = {
         '301': {'num': 301, 'specId': 'p10p', 'price': 900, 'status': 'active', 'images': RASM, 'channel_message_id': 55},
         '303': {'num': 303, 'specId': 'ch45', 'price': 14, 'status': 'active', 'images': RASM, 'channel_message_id': 77},
-        '304': {'num': 304, 'specId': 'ch45', 'price': 15, 'status': 'active', 'images': RASM, 'channel_message_id': 77},
+        '304': {'num': 304, 'specId': 'kab1', 'price': 15, 'status': 'active', 'images': RASM, 'channel_message_id': 77},
     }
     bot._ELON_CACHE['time'] = 1.0
     bot.GURUH = {'id': -1001234567890, 'post': 12, 'kollaj': 16}

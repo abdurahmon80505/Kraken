@@ -326,28 +326,32 @@ t = tahrirlar()
 sinov('200, holat yolda', st == 200 and j.get('holat') == 'yolda', f'{st} {j}')
 sinov("ikkala xabar matni: «🚚 Yo'lda · HH:MM» (⏳ o'rniga)", sorted(t) == sorted(xb) and all(
     m and re.search(r"\n\n🚚 Yo'lda · \d\d:\d\d", m) and 'kutilmoqda' not in m for m, _ in t.values()), repr(t)[:400])
-sinov("tugmalar: keyingi bosqich «📦 Yetkazildi», bron tugmasi yo'q", all(
-    f'bh:yetkazildi:{MIJOZ}:TE02' in k and 'bron_och' not in k and 'bh:tolandi' not in k for _, k in t.values()), repr(t)[:400])
+sinov("tugmalar: «📦 Yetkazildi» + «✅ To'lov keldi» (olganda to'laydi, 4895), bron tugmasi yo'q", all(
+    f'bh:yetkazildi:{MIJOZ}:TE02' in k and 'bron_och' not in k and f'bh:tolandi:{MIJOZ}:TE02' in k for _, k in t.values()), repr(t)[:400])
 sinov("yozuvdagi matnlar ham yangi (keyingi tugma zanjirni davom ettiradi)",
       all("🚚 Yo'lda" in x['t'] for x in yozuv('TE02')['admin_xb']))
 
 print('  · saytdan «qabul» (admin)')
 st, j = chaqir(bot.admin_buyurtma_endpoint(Forma({'initData': 'admin', 'uid': str(MIJOZ), 'order': 'TE02', 'amal': 'qabul'})))
 t = tahrirlar()
-sinov("zanjir: «🚚 Yo'lda · … → 📦 Yetkazildi · …», tugma «🔒 Yopish»", st == 200 and len(t) == 2 and all(
-    m and re.search(r"🚚 Yo'lda · \d\d:\d\d → 📦 Yetkazildi · \d\d:\d\d", m) and f'bh:yopildi:{MIJOZ}:TE02' in k
+sinov("zanjir: «🚚 Yo'lda · … → 📦 Yetkazildi, to'lov kutilyapti · …», tugma «✅ To'lov keldi», yopish yo'q (4895)", st == 200 and len(t) == 2 and all(
+    m and re.search(r"🚚 Yo'lda · \d\d:\d\d → 📦 Yetkazildi, to'lov kutilyapti · \d\d:\d\d", m) and f'bh:tolandi:{MIJOZ}:TE02' in k and 'bh:yopildi' not in k
     for m, k in t.values()), repr(t)[:400])
 st, j = chaqir(bot.admin_buyurtma_endpoint(Forma({'initData': 'admin', 'uid': str(MIJOZ), 'order': 'TE02', 'amal': 'qabul'})))
 sinov("takror «qabul» (eski) — tahrir yo'q", j.get('takror') and not tahrirlar(), repr(SOROV)[:200])
 st, j = chaqir(bot.admin_buyurtma_endpoint(Forma({'initData': 'admin', 'uid': str(MIJOZ), 'order': 'TE02', 'amal': 'yop'})))
 t = tahrirlar()
-# 3420: yopilgan holat — «✅ Yakunlandi» (ilgari «🔒 Yopildi»); faqat ishlamaydigan «bh:-» tugmasi qoladi
-sinov("«yop»: «→ ✅ Yakunlandi», bosqich tugmalari yo'q (faqat bh:-)", st == 200 and len(t) == 2 and all(
-    m and re.search(r'→ ✅ Yakunlandi · \d\d:\d\d\n🕒', m) and re.findall(r'"callback_data": "([^"]*)"', k) in ([], ['bh:-'])
+# 4895: puli kelmagan buyurtma yopilsa ham «Yakunlandi» deyilmaydi — «To'lov keldi» tugmasi qoladi; pul kelgach u ham yo'qoladi
+sinov("«yop» (pul kelmagan): «Yakunlandi» yo'q, faqat «✅ To'lov keldi»", st == 200 and yozuv('TE02')['holat'] == 'yopildi' and len(t) == 2 and all(
+    'Yakunlandi' not in (m or '') and re.findall(r'"callback_data": "([^"]*)"', k) == [f'bh:tolandi:{MIJOZ}:TE02']
     for m, k in t.values()), repr(t)[:400])
+kod, b = bot._buyurtma_holat_qoy(MIJOZ, 'TE02', 'tolandi')
+kl = json.dumps(bot._buyurtma_klava(MIJOZ, 'TE02', b['holat'], [], b))
+sinov("pul keldi: holat yopildi'da qoladi, bosqich tugmasi yo'q", kod == 'ok' and b['holat'] == 'yopildi' and 'bh:' not in kl, kl)
 
 print('  · mijoz «✅ Qabul qilib oldim», keyin sharh')
 xb = buyurtma('TE03', num='23')
+bot._buyurtma_holat_qoy(MIJOZ, 'TE03', 'tolandi')   # to'langan buyurtma — oddiy zanjir (Yetkazildi → Yakunlandi)
 chaqir(bot.admin_buyurtma_endpoint(Forma({'initData': 'admin', 'uid': str(MIJOZ), 'order': 'TE03', 'amal': 'isbot',
                                           'havola': 'https://taxi.yandex.uz/route/x'})))
 st, j = chaqir(bot.buyurtma_qabul_endpoint(Sorov({'initData': 'mijoz', 'order': 'TE03'})))
