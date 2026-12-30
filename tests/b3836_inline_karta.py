@@ -75,9 +75,9 @@ def natija(q):
 
 n1 = natija('!#331')
 tek(len(n1) == 1, '«!#331» — 1 natija')
-tek(n1 and 'rich_message' not in n1[0]['input_message_content'], '«!#331» — rich_message yo\'q')
-tek(n1 and 'message_text' in n1[0]['input_message_content'], '«!#331» — karta matni bor')
+tek(n1 and 'rich_message' in n1[0]['input_message_content'], '«!#331» — rich post (4703)')
 n2 = natija('#331')
+tek(n1 and n1 == n2, '«!» — faqat belgi: natija oddiy so\'rovniki bilan bir xil')
 tek(len(n2) == 1, '«#331» — 1 natija')
 tek(n2 and 'rich_message' in n2[0]['input_message_content'], '«#331» — rich (o\'zgarmagan)')
 tek(natija('! #331') and True, '«! #331» — bo\'shliq bilan ham topiladi')
