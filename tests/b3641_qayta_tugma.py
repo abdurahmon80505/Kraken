@@ -171,18 +171,19 @@ def tugmalar(x):
 
 
 def qatorlar(x):
-    """Tugmalar ro'yxati — har qator: callback 'bh:yolda' kabi qisqa belgi yoki 'url' / 'bron' / 'joy'."""
+    """Hamma tugma, o'qilish tartibida: 'bh:yolda' kabi qisqa belgi yoki 'url' (Mijozga yozish) / 'bron' / 'nusxa' (telefon) / 'joy'."""
     rm = (x.get('reply_markup') if 'reply_markup' in x else x) or {}
     nat = []
-    for r in rm.get('inline_keyboard') or []:
-        t = r[0]
+    for t in (t for r in rm.get('inline_keyboard') or [] for t in r):
         cb = t.get('callback_data') or ''
-        if 'url' in t:
+        if t.get('url', '').startswith('tg://user'):
             nat.append('url')
         elif cb.startswith(('bron_och', 'bkb:')):   # 4868: bitta «Buyurtmani bekor qilish»
             nat.append('bron')
         elif cb.startswith('bh:'):
             nat.append(':'.join(cb.split(':')[:2]))
+        elif t['text'].startswith('📋 +'):
+            nat.append('nusxa')
         else:
             nat.append('joy')
     return nat
@@ -197,21 +198,21 @@ def klava(holat, b=None, bron=('11',)):
 
 
 print('— tugmalar tartibi (3641)')
-sinov("kutilmoqda: To'lov keldi → To'lovni kutmay → bron → Mijozga yozish (oxirida)",
-      klava('kutilmoqda', {}) == ['bh:tolandi', 'bh:yolda', 'bron', 'url'], klava('kutilmoqda', {}))
-sinov("kutilmoqda + manzil: manzil tugmalari bron'dan keyin, Mijozga yozish — oxirida",
-      klava('kutilmoqda', {'joy': {'tur': 'bts', 'manzil': 'Sinov', 'bts': 'Toshkent'}})[-1] == 'url'
-      and klava('kutilmoqda', {})[:3] == ['bh:tolandi', 'bh:yolda', 'bron'])
+sinov("kutilmoqda (4895): Olganda to'laydi → To'lov keldi → Mijozga yozish → bekor qilish (oxirida)",
+      klava('kutilmoqda', {}) == ['bh:yolda', 'bh:tolandi', 'url', 'bron'], klava('kutilmoqda', {}))
+k = klava('kutilmoqda', {'tel': '+998 90 000 00 01', 'joy': {'tur': 'bts', 'manzil': 'Sinov', 'bts': 'Toshkent'}})
+sinov("kutilmoqda + manzil + raqam: qadamlar → manzil → raqam nusxasi → Mijozga yozish → bekor qilish",
+      k == ['bh:yolda', 'bh:tolandi', 'joy', 'nusxa', 'url', 'bron'], k)
 sinov("to'landi: faqat 🚚 Yo'lda (+ Mijozga yozish)", klava('tolandi', {}) == ['bh:yolda', 'url'], klava('tolandi', {}))
 sinov("yo'lda: 📦 Yetkazildi + 🧾 Chek (3761) (+ Mijozga yozish)", klava('yolda', {}) == ['bh:yetkazildi', 'bh:yolda', 'url'], klava('yolda', {}))
-sinov("yetkazildi: Yakunlandi → Baho so'ramay yopish → Mijozga yozish", klava('yetkazildi', {}) == ['bh:-', 'bh:yopildi', 'url'],
+sinov("yetkazildi (4876.10): Baho so'ramay yopish → Mijozga yozish", klava('yetkazildi', {}) == ['bh:yopildi', 'url'],
       klava('yetkazildi', {}))
 sinov("bekor: 📍 holat → Mijozga yozish", klava('bekor', {}) == ['bh:-', 'url'], klava('bekor', {}))
-sinov("naqd kutilmoqda: Yo'lda → bron → Mijozga yozish (To'lov keldi yo'q)",
-      klava('kutilmoqda', {'tolov': 'naqd'}) == ['bh:yolda', 'bron', 'url'], klava('kutilmoqda', {'tolov': 'naqd'}))
+sinov("naqd kutilmoqda: Yo'lda → Mijozga yozish → bekor qilish (To'lov keldi yo'q)",
+      klava('kutilmoqda', {'tolov': 'naqd'}) == ['bh:yolda', 'url', 'bron'], klava('kutilmoqda', {'tolov': 'naqd'}))
 k = bot._buyurtma_klava(MIJOZ, 'TX01', 'kutilmoqda', ['11'], {'sovga': True})
-sinov("sovg'a tasdiqlanmagan: «✅ Sovg'a — tasdiqlash» → bron → Mijozga yozish; «To'lov» so'zi yo'q",
-      qatorlar(k) == ['bh:tolandi', 'bron', 'url'] and not any("To'lov" in t for t in matnlar({'reply_markup': k}))
+sinov("sovg'a tasdiqlanmagan: «✅ Sovg'a — tasdiqlash» → Mijozga yozish → bekor qilish; «To'lov» so'zi yo'q",
+      qatorlar(k) == ['bh:tolandi', 'url', 'bron'] and not any("To'lov" in t for t in matnlar({'reply_markup': k}))
       and "Sovg'a" in matnlar({'reply_markup': k})[0], repr(k))
 sinov("sovg'a to'landi: 🚚 Yo'lda (+ Mijozga yozish)", klava('tolandi', {'sovga': True}) == ['bh:yolda', 'url'])
 
@@ -232,8 +233,8 @@ sinov("Sheets'ga: joy (manzil) + _sovga, manba 'bot', telefon joy ichida yo'q",
 print('— oddiy (to\'lanadigan) buyurtma')
 st = buyurtma('TG02', ['12'])
 adm = xabarlar(ADMIN)[0]
-sinov("to'lanadigan: «To'lov kutilmoqda», tugmalar To'lov keldi → To'lovni kutmay → bron → … → Mijozga yozish",
-      "To'lov kutilmoqda" in adm['text'] and qatorlar(adm)[:3] == ['bh:tolandi', 'bh:yolda', 'bron'] and qatorlar(adm)[-1] == 'url',
+sinov("to'lanadigan: «To'lov kutilmoqda», tugmalar Olganda to'laydi → To'lov keldi → … → Mijozga yozish → bekor qilish",
+      "To'lov kutilmoqda" in adm['text'] and qatorlar(adm)[:2] == ['bh:yolda', 'bh:tolandi'] and qatorlar(adm)[-2:] == ['url', 'bron'],
       repr(qatorlar(adm)))
 bot._buyurtma_holat_qoy(MIJOZ, 'TG02', 'tolandi')
 k = klava('tolandi', yozuv('TG02'), [])
@@ -294,8 +295,8 @@ qayta_yon([sheet_qator(b2, admin_xabar='kutilmoqda', holat='kutilmoqda', ts=time
 n = ish()
 adm = (xabarlar(ADMIN) or [{}])[0]
 sinov("yangi (≤15 daq), to'lanmagan, xabari yetmagan — qayta yuboriladi, holat «To'lov kutilmoqda», tugmalar tartibda",
-      n == 1 and "To'lov kutilmoqda" in adm.get('text', '') and qatorlar(adm)[:3] == ['bh:tolandi', 'bh:yolda', 'bron']
-      and qatorlar(adm)[-1] == 'url', repr(qatorlar(adm)))
+      n == 1 and "To'lov kutilmoqda" in adm.get('text', '') and qatorlar(adm)[:2] == ['bh:yolda', 'bh:tolandi']
+      and qatorlar(adm)[-2:] == ['url', 'bron'], repr(qatorlar(adm)))
 
 qayta_yon([sheet_qator(b2, admin_xabar='kutilmoqda', holat='kutilmoqda', ts=eski)])
 with bot._MIJOZ_LOCK:

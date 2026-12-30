@@ -255,7 +255,7 @@ bot.tashco_natija(8, 555, 'f')
 sinov('chiqdi — karta havolasi', BELGI[-1] == ('tc', [{'num': [8], 'chiqqan': True, 'post': '555'}]), BELGI)
 bot.tashco_tick()
 sinov('oraliq o\'tmaguncha keyingisi ketmaydi', not H['ish'], H['ish'])
-H['oxirgi'][-1][0] -= 3600
+H['oxirgi'][-1][0] -= bot._tc_oraliq()   # 6519: oraliq — sozlama
 vaqt[0] = 3 * 3600
 bot.tashco_tick()
 sinov('ish soatidan tashqarida ketmaydi', not H['ish'], H['ish'])
@@ -269,7 +269,7 @@ sinov('keyingisi — 7', str(H['ish'].get('num')) == '7', H['ish'])
 bot.tashco_natija(7, 0, 'f', 'FLOOD_WAIT')
 sinov('xato — sababi bilan', H['tn'][-1] == {'n': [7], 'h': 'x', 'x': 'FLOOD_WAIT', 't': H['tn'][-1]['t']}, H['tn'])
 sinov('qayta bosilsa — olinadi', bot.sardor_yubor('tc', [[7]])['qoshildi'] == 1 and all(not x.get('h') for x in H['tn']), H['tn'])
-sinov('chiqqani qayta olinmaydi', bot.sardor_yubor('tc', [[8]])['natija'][0]['xato'] == 'bu hafta chiqqan')
+sinov('chiqqani qayta olinmaydi', bot.sardor_yubor('tc', [[8]])['natija'][0]['xato'] == 'yaqinda chiqqan')   # 6519: muddat — bo'lim sozlamasi
 H['kunlik'] = {**bot._tc_bugun(H), 's': H['kun']}
 bot.tashco_tick()
 sinov('kunlik son to\'lsa — ketmaydi', not H['ish'], H['ish'])

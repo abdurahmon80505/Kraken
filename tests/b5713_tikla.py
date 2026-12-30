@@ -78,19 +78,20 @@ async def sinov():
     assert j['bor'] and j['holat'] == 'bekor' and j['sotuv'] is None and len(sotuvlar()) == 1
     assert not [u for u, p in TG if u in ('sendMessage', 'sendPhoto')], TG   # hech kimga xabar yo'q
 
-    # 3) Yandex Go — raqam nusxalash tugmasi; BTS — yo'q
+    # 3) 4895: savolda faqat 2 tugma (Yandex Go ham, BTS ham); raqam nusxasi — buyurtma kartasida
     bot._yolda_buyurtma = lambda uid, order: {'order': order, 'holat': 'tolandi', 'tur': 'yandex', 'tel': '+998 90 000 00 00'}
     bot._ozimmi = lambda b: False
     TG.clear()
     await bot.buyurtma_yolda_soroq(bot.ADMIN_ID, 55, f'bh:yolda:{U}:SMMWKZ')
     klava = next(p for u, p in TG if u == 'sendMessage')['reply_markup']['inline_keyboard']
-    assert klava[0] == [{'text': '📋 +998 90 000 00 00 — nusxalash', 'copy_text': {'text': '+998 90 000 00 00'}}], klava
-    assert klava[1][0]['callback_data'].startswith('bhy:skip:')
+    assert [t['callback_data'].rsplit(':', 2)[0] for q in klava for t in q] == ['bhy:skip', 'bhy:yoq'], klava
+    karta = bot._buyurtma_klava(U, 'SMMWKZ', 'tolandi', [], bot._yolda_buyurtma(U, 'SMMWKZ'))['inline_keyboard']
+    assert [{'text': '📋 +998 90 000 00 00 — nusxalash', 'copy_text': {'text': '+998 90 000 00 00'}}] in karta, karta
     bot._yolda_buyurtma = lambda uid, order: {'order': order, 'holat': 'tolandi', 'tur': 'bts', 'tel': '+998 90 000 00 00'}
     TG.clear()
     await bot.buyurtma_yolda_soroq(bot.ADMIN_ID, 55, f'bh:yolda:{U}:SMMWKZ')
     klava = next(p for u, p in TG if u == 'sendMessage')['reply_markup']['inline_keyboard']
-    assert len(klava) == 1 and 'copy_text' not in klava[0][0]
+    assert [t['callback_data'].rsplit(':', 2)[0] for q in klava for t in q] == ['bhy:skip', 'bhy:yoq'], klava
 
     # 4) 5716: «Chala qoldi» — savat_ havolasi ham Owner'ga xabar bermaydi
     t0 = 1765000000
