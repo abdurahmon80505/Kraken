@@ -806,16 +806,14 @@ def elon_qavs(item, lang='uz'):
     return ', '.join(x for x in (elon_xotira(item), xususiyat_matn(item, lang)) if x)
 
 
-def holati_matni(cond, cycle):
-    """condition + cycle bo'yicha (uz_qator, ru_qator, emoji) qaytaradi."""
-    sikl_uz = f" ({cycle} tsikl)" if cycle else ""   # 3184.5: «98 tsikl» (ilgari «98tsikl»)
-    sikl_ru = f" ({cycle} цикл)" if cycle else ""
+def holati_matni(cond):
+    """condition bo'yicha (uz_qator, ru_qator, emoji). 6524: batareya sikli xaridorga yozilmaydi — faqat saytda, adminga."""
     if cond == 'new':
         return ("Yangi ochilmagan!", "Новое запечатанное!", "📦")
     if cond == 'openbox':
-        return (f"Yangi Openbox!{sikl_uz}", f"Новое Опенбокс!{sikl_ru}", "📦")   # epaqa: «Yengi» → «Yangi» (imlo)
+        return ("Yangi Openbox!", "Новое Опенбокс!", "📦")   # epaqa: «Yengi» → «Yangi» (imlo)
     # used
-    return (f"Ishlatilgan{sikl_uz}", f"Б.у{sikl_ru}", "🔸")
+    return ("Ishlatilgan", "Б.у", "🔸")
 
 def send_msg(chat_id, text, keyboard=None, id_qaytar=False):
     """Oddiy xabar. parse_mode = HTML (E5).
@@ -1941,7 +1939,6 @@ def build_elon(item, models_by_id):
     price = str(item.get('price', '')).replace('.0', '')
     old = str(item.get('oldPrice', '')).replace('.0', '')
     cond = item.get('condition', 'new')
-    cycle = str(item.get('cycle', '') or '').replace('.0', '')
     color_uz = item.get('color', '')
     spec_id = item.get('specId', '')
 
@@ -1953,7 +1950,7 @@ def build_elon(item, models_by_id):
     mos_txt = mos_line(model, models_by_id, 'uz', name_uz)
     izoh_txt = izoh_matni(item, 'uz')   # G12 K2
 
-    cond_uz, cond_ru, cond_emoji = holati_matni(cond, cycle)
+    cond_uz, cond_ru, cond_emoji = holati_matni(cond)
 
     # (g_base/k_base/m_base o'zgaruvchilari olib tashlandi — add_prem() emoji'ni
     #  PREMIUM dan o'zi oladi, ular hech qayerda ishlatilmasdi)
@@ -2310,8 +2307,7 @@ def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=Fals
     color = html_escape(clean_color(elon.get('color') or ''))
     price = str(elon.get('price', '') or '').replace('.0', '')
     old = str(elon.get('oldPrice', '') or '').replace('.0', '')
-    cycle = str(elon.get('cycle', '') or '').replace('.0', '')
-    cond_uz, cond_ru, cond_emoji = holati_matni(elon.get('condition', 'used') or 'used', cycle)
+    cond_uz, cond_ru, cond_emoji = holati_matni(elon.get('condition', 'used') or 'used')
     e = (lambda k: _rich_emoji(k)) if premium else (lambda k: PREMIUM[k][0])
     # 3184.5: sarlavha emojisi va tegi — e'lon turidan (ilgari hammasi 📱 #phone: g'ilof ham, zaryadlovchi ham).
     #     Telefon (premium) — G logo, avvalgidek
@@ -4560,7 +4556,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
         narx = f'<ul><li><b>{_rich_emoji("money") if premium else "💰"} Narxi / Цена: {n}</b></li></ul>'
 
     # 3189 (A62): holati hammasida bir xil — bitta qator, farqli — har rang qatorida
-    hol = lambda e: holati_matni(e.get('condition', 'used') or 'used', str(e.get('cycle', '') or '').replace('.0', ''))
+    hol = lambda e: holati_matni(e.get('condition', 'used') or 'used')
     hollar = {hol(e) for e in faol}
     holat = ''
     if len(hollar) == 1:
@@ -6516,7 +6512,6 @@ def build_olx_text(item, models_by_id):
     price = str(item.get('price', '')).replace('.0', '')
     old = str(item.get('oldPrice', '')).replace('.0', '')
     cond = item.get('condition', 'new')
-    cycle = str(item.get('cycle', '') or '').replace('.0', '')
     color_uz = clean_color(item.get('color', ''))
     color_ru = clean_color(rang_ru(item))   # BUGUN260-7: colorRu bo'sh bo'lsa — rang lug'atidan
 
@@ -6524,7 +6519,7 @@ def build_olx_text(item, models_by_id):
     spec_uz = model.get('specUz', '') or ''
     spec_ru = model.get('specRu', '') or ''
 
-    cond_uz, cond_ru, _ = holati_matni(cond, cycle)
+    cond_uz, cond_ru, _ = holati_matni(cond)
     # 3218: sarlavha — kanal posti bilan bir xil (e'lonning o'z nomi + qavsda xotira / xususiyat)
     qavs = elon_qavs(item)
     sarlavha = (elon_nomi(item, model, 'uz') + ('' if toliq_nommi(item) else (f" ({qavs})" if qavs else ''))).strip()   # 4805
@@ -10441,8 +10436,7 @@ def inline_natija(elon, models):
     rang = clean_color(elon.get('color') or '')
     sarlavha = nom if toliq_nommi(elon) else nom + (f' ({xotira})' if xotira else '') + (f' {rang}' if rang else '')   # 4805
     narx = str(elon.get('price', '') or '').replace('.0', '')
-    cycle = str(elon.get('cycle', '') or '').replace('.0', '')
-    cond_uz, _cond_ru, _emoji = holati_matni(elon.get('condition', 'used') or 'used', cycle)
+    cond_uz, _cond_ru, _emoji = holati_matni(elon.get('condition', 'used') or 'used')
     izoh = ' · '.join(x for x in (_arenda_narx(elon) or (f'{narx}$' if narx else ''), cond_uz, f'№{num}') if x)
     src = {u: f'tg://photo?id=r{i}' for i, u in enumerate(rasmlar)}
     return {
@@ -13072,8 +13066,7 @@ def send_elon_card(chat_id, num):
     xotira = html_escape(elon_qavs(elon))   # BUGUN260-7: xotira + xususiyat
     rang = html_escape(clean_color(elon.get('color', '')))
     narx = str(elon.get('price', '') or '').replace('.0', '')
-    cond_uz, cond_ru, cond_emoji = holati_matni(elon.get('condition', 'used'),
-                                                str(elon.get('cycle', '') or '').replace('.0', ''))
+    cond_uz, cond_ru, cond_emoji = holati_matni(elon.get('condition', 'used'))
     qatorlar = [f"📱 <b>{nom}</b>" + (f" ({xotira})" if xotira else '') + (f" {rang}" if rang else ''),
                 f"№{num}",
                 '']
