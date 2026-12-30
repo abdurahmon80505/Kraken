@@ -4580,6 +4580,9 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
     if not GURUH_RANG_RASM:
         pastki = 'nom'
     har = min(10, max(1, (POST_MEDIA_MAX - media_n) // max(1, bloklar_n)))
+    # Owner #5120: o'z rasmi yo'q tovar ham ochiladi — ichida guruhning rasmi (post tepasidagisi)
+    umumiy = ''.join(re.findall(r'<img [^>]*/>', media)[:har])
+    umumiy = f'<tg-slideshow>{umumiy}</tg-slideshow>' if umumiy else ''
 
     def qator(e, nom, havola):
         """Bitta rang / tovar qatori (nuqtasiz)."""
@@ -4606,7 +4609,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
                                 rs.append(u)
                                 src[u] = belgi_src(e).get(u, u)
                 j = jadval_ol(tirik[0]) if not jadval else ''
-                qismlar.append(f'<details><summary>{html_escape(b_nom)}</summary>{rich_media(rs[:har], False, src)}'
+                qismlar.append(f'<details><summary>{html_escape(b_nom)}</summary>{rich_media(rs[:har], False, src) or umumiy}'
                                f'<p>{royxat}</p>{j}</details>')
             else:
                 qismlar.append(f'<p><b>{html_escape(b_nom)}</b><br/>{royxat}</p>')
@@ -4614,7 +4617,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
             qismlar.append('<p>' + '<br/>'.join('• ' + qator(e, n, True) for e, n in a) + '</p>')
         else:
             for e, n in a:
-                if elon_status(e) == 'sold' or not images_of(e):   # rasmi yo'q — faqat nomi (Owner #4799)
+                if elon_status(e) == 'sold' or not (images_of(e) or umumiy):   # sotilgan yoki guruhda umuman rasm yo'q — faqat nomi
                     qismlar.append(f'<p>• {qator(e, n, True)}</p>')
                     continue
                 num = _gnum(e)
@@ -4622,7 +4625,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
                 hav = (f'<p><a href="{html_escape(url)}">📌 Alohida post / Отдельный пост</a></p>' if url else
                        f'<p><a href="https://t.me/{BOT_USERNAME}?startapp=elon_{num}">№{num}</a></p>' if aralash else '')
                 qismlar.append(f'<details><summary>{qator(e, n, False)}</summary>'
-                               + rich_media(images_of(e)[:har], False, belgi_src(e)) + hav + '</details>')
+                               + (rich_media(images_of(e)[:har], False, belgi_src(e)) or umumiy) + hav + '</details>')
 
     izoh = html_escape(str((g or {}).get('izoh') or '').strip()).replace('\n', '<br/>')
     izoh_ru = html_escape(str((g or {}).get('izohRu') or '').strip()).replace('\n', '<br/>')
