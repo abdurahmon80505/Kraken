@@ -3623,13 +3623,15 @@ def _guruh_ustiga(g, azolar, models, joy):
 
 
 def _toplam_ustiga(items, models):
-    """To'plam posti (guruhsiz bir nechta e'lon): nomlar «A + B», rasmlar — e'lonlar tartibida."""
+    """To'plam posti (guruhsiz bir nechta e'lon): nomlar «A + B», rasmlar — e'lonlar tartibida.
+    (items, models, umumiy rasmlar) — 6319: rasm soni tovarnikidan boshqa (tayyor kollaj — bitta) bo'lsa, u butun postniki."""
     if len(items) < 2:
-        return items, models
+        return items, models, []
     k = karta_top('kanal', [_gnum(e) for e in items])
     q = _karta_qolda(k)
     if not q or _karta_num(k) != {_gnum(e) for e in items}:
-        return items, models
+        return items, models, []
+    umumiy = _rasm_belgili(q['rasm'], items) if len(q.get('rasm') or []) not in (0, len(items)) else []
     tart = [int(n) for n in k['num']] if isinstance(k.get('num'), list) else [_gnum(e) for e in items]
     nomlar = [x.strip() for x in q.get('nomi', '').split(' + ')]
     out = []
@@ -3640,10 +3642,10 @@ def _toplam_ustiga(items, models):
             e['toliqNom'] = '1'
         if 'narx' in q:
             _narx_qoy(e, q['narx'])
-        if 'rasm' in q and len(q['rasm']) == len(items):
+        if 'rasm' in q and not umumiy:
             e['images'] = _rasm_belgili([q['rasm'][i]], [e])
         out.append(e)
-    return out, _spec_qoy(models, out, q['spec']) if 'spec' in q else models
+    return out, _spec_qoy(models, out, q['spec']) if 'spec' in q else models, umumiy
 
 
 def karta_belgila(joy, royxat):
@@ -3672,13 +3674,12 @@ def build_toplam_html(items, models_by_id, kollaj=False, birlash=True):
     rasm (slayd 10 tagacha / kollaj 4), «📦 Yangi keldi», «N ta tovar · min–max$»;
     5 tagacha — har biri bir qator (№, nom, narx), ko'p bo'lsa — tur bo'yicha soni; to'liq ro'yxat saytda.
     Tugmalar — postdagi turlar bo'limi (startapp=<tab>) + «Saytni ochish»."""
-    items, models_by_id = _toplam_ustiga(items, models_by_id)   # 4909
+    items, models_by_id, umumiy = _toplam_ustiga(items, models_by_id)   # 4909
     nom = bir_xil_tovar(items, models_by_id)
     if nom:   # 6519: bir xil tovarning ranglari / modellari — «📦 Yangi keldi» emas, guruh posti
-        return guruh_post_qur(nom, items, models_by_id, {}, aralash=True, birlash=birlash)
+        return guruh_post_qur(dict(nom, rasmlar=umumiy), items, models_by_id, {}, aralash=True, birlash=birlash)
     rasmlar, src = [], {}
-    for e in items:
-        r = rasm_joylari(e)
+    for r in [[belgi_ajrat(u)] for u in umumiy] or map(rasm_joylari, items):
         if r and r[0][0] not in rasmlar:
             rasmlar.append(r[0][0])
             src[r[0][0]] = belgili(r[0][0], 'yoq', KANAL_RASM_TR)
