@@ -5621,18 +5621,45 @@ def _tc_karta_bolim(num):
     return ''
 
 
+def _tc_toplam_qaytar(h, ish):
+    """6318: to'plamdagi post chiqmadi — o'rni to'plamga qaytadi."""
+    if (ish or {}).get('sabab') == 'sardor' and h['tp']['b']:
+        h['tp']['q'] = min(h['tp']['n'], h['tp']['q'] + 1)
+
+
+def _tc_kuting(h, ish, xato):
+    """_tc_qulf ichida. 6318: Telegram (yoki Jasur qo'riqchisi) «kuting» dedi, post CHIQMAGAN — navbat boshiga qaytadi va aytilgan
+    vaqtgacha hech narsa berilmaydi. True — shunday bo'ldi."""
+    m = re.search(r"FLOOD|SLOWMODE|A wait of|qo'riqchisi", str(xato), re.I)
+    if not m or ish.get('sabab') != 'sardor':
+        return False
+    s = re.search(r'(?:WAIT_|wait of )(\d+)', str(xato), re.I)
+    h['tp']['k'] = int(time.time()) + (min(86400, int(s[1])) + 5 if s else TASHCO_KUTING)
+    h['tn'].insert(0, {'n': ish.get('n') or [int(ish['num'])]})
+    _tc_toplam_qaytar(h, ish)
+    return True
+
+
 def _sn_tc_tick(h):
-    """_tc_qulf ichida. Vaqti kelsa — navbatdagi BIRINCHISI Jasurga. True — holat o'zgardi."""
+    """_tc_qulf ichida. Vaqti kelsa — navbatdagi BIRINCHISI Jasurga. True — holat o'zgardi.
+    6318: har tp.s soatda tp.n ta post ketma-ket, orasida qisqa tanaffus. Har post — alohida saqlangan ish, qolgani tp.q da:
+    bot qayta yursa ham to'plam davom etadi, bir post ikki marta ketmaydi."""
     if h.get('ish') or h.get('pauza'):
         return False
+    tp, hozir, reja = h['tp'], time.time(), h.get('reja') or {}
+    if tp['q'] and _tc_kun0(tp['b']) != _tc_kun0(hozir):
+        tp['q'] = 0   # kechagi to'plam bugunga o'tmaydi — yangisi to'liq boshlanadi
     kutadi = _tc_kutadi(h)
     if not kutadi:
+        tp['q'] = 0
         return False
-    hozir, reja = time.time(), h.get('reja') or {}
+    if hozir < tp['k'] or not tp['q'] and hozir - tp['b'] < tp['s'] * 3600:
+        return False
+    oraliq = TASHCO_TOPLAM_TANAFFUS if tp['q'] else _tc_oraliq()   # to'plam ichida — tanaffus, boshqa postlardan — oraliq
     if _tc_bugun(h).get('s', 0) + len(_tc_reja_bugun(h, hozir)) >= h['kun'] or \
             not h['bosh'] * 3600 <= _tc_soniya() < h['oxir'] * 3600 or \
-            hozir - max([x[0] for x in h['oxirgi']] or [0]) < _tc_oraliq() or \
-            any(abs(float(r['t']) - hozir) < _tc_oraliq() for r in reja.values()):
+            hozir - max([x[0] for x in h['oxirgi']] or [0]) < oraliq or \
+            any(abs(float(r['t']) - hozir) < oraliq for r in reja.values()):
         return False
     x = kutadi[0]
     kalit = _sn_tc_kalit(x['n'][0])
@@ -5640,6 +5667,9 @@ def _sn_tc_tick(h):
         _sn_xato_qoy(x, "endi faol emas yoki bo'limi yo'q")
         return True
     h['tn'] = [y for y in h['tn'] if y is not x]
+    if not tp['q']:
+        tp['q'], tp['b'] = tp['n'], int(hozir)
+    tp['q'] -= 1
     _tc_ish_qoy(h, str(x['n'][0]), kalit, 'sardor')
     h['ish']['n'] = x['n']
     return True
@@ -5954,6 +5984,7 @@ def sardor_pastki(joy, nums, tur, k='pk', bor=('och', 'nom', '')):
 
 def _sozlama_korinishi(h):
     return {'bosh': h['bosh'], 'oxir': h['oxir'], 'oraliq': h['or'], 'kun': h['kun'],
+            'toplam': h['tp']['n'], 'soat': h['tp']['s'],   # 6318
             'bolimlar': {k: _tc_bolim_yoqiq(h, k) for k in TASHCO_NOM},
             'telefon': {'kuniga': h['ay']['n'], 'qayta': h['q']['telefon']},
             'aksessuar': {'yoq': bool(h['ak']['y']), 'kuniga': h['ak']['n'], 'qayta': h['q']['aksessuar']}}
@@ -5964,6 +5995,7 @@ def _sozlama_xato(y):
     son = lambda v, a, b: isinstance(v, int) and not isinstance(v, bool) and a <= v <= b
     qoida = {'bosh': lambda v: son(v, 0, 23), 'oxir': lambda v: son(v, 1, 24), 'oraliq': lambda v: son(v, *TASHCO_ORALIQ_CHEGARA),
              'kun': lambda v: son(v, 1, TASHCO_KUN_MAX),
+             'toplam': lambda v: son(v, *TASHCO_TOPLAM_CHEGARA['n']), 'soat': lambda v: son(v, *TASHCO_TOPLAM_CHEGARA['s']),
              'telefon.kuniga': lambda v: son(v, 0, TASHCO_AYLANMA_MAX), 'telefon.qayta': lambda v: son(v, 1, TASHCO_QAYTA_MAX),
              'aksessuar.kuniga': lambda v: son(v, 0, TASHCO_AYLANMA_MAX), 'aksessuar.qayta': lambda v: son(v, 1, TASHCO_QAYTA_MAX),
              'aksessuar.yoq': lambda v: isinstance(v, bool)}
@@ -5990,11 +6022,13 @@ def sardor_sozlama(yoz=None):
     if xato:
         return {'ok': False, 'xato': xato}
     with _tc_qulf:
-        h, eski = _TC_JOY['h'], _holat_nusxa('bosh', 'oxir', 'or', 'kun', 'b', 'q', 'ay', 'ak')
+        h, eski = _TC_JOY['h'], _holat_nusxa('bosh', 'oxir', 'or', 'kun', 'b', 'q', 'ay', 'ak', 'tp')
         if yoz.get('bosh', h['bosh']) >= yoz.get('oxir', h['oxir']):
             return {'ok': False, 'xato': 'oxir'}
         for k, k2 in (('bosh', 'bosh'), ('oxir', 'oxir'), ('oraliq', 'or'), ('kun', 'kun')):
             h[k2] = yoz.get(k, h[k2])
+        h['tp']['n'], h['tp']['s'] = yoz.get('toplam', h['tp']['n']), yoz.get('soat', h['tp']['s'])
+        h['tp']['q'] = min(h['tp']['q'], h['tp']['n'])
         for k, v in (yoz.get('bolimlar') or {}).items():
             h['b'][k]['on'] = 1 if v else 0
         tel, aks, ay = yoz.get('telefon') or {}, yoz.get('aksessuar') or {}, h['ay']
@@ -10781,6 +10815,10 @@ TASHCO_AYLANMA_ROYXAT = 200
 TASHCO_ORALIQ = 15 * 60         # ikki jonli yuborish orasi kamida (Owner 2026-12-23 #4072: har 15 daqiqada)
 TASHCO_ORALIQ_CHEGARA = (15, 600)   # daqiqa (6519: sozlamadan o'zgaradi, 15 daqiqadan kam emas — guruh qoidasi)
 TASHCO_ORALIQ_SUKUT = 75        # daqiqa (Owner #4799)
+TASHCO_TOPLAM = {'n': 5, 's': 2}   # 6318: Sardor navbati to'plam bilan — bir martada nechta, necha soatda bir
+TASHCO_TOPLAM_CHEGARA = {'n': (1, 10), 's': (1, 24)}
+TASHCO_TOPLAM_TANAFFUS = 45     # soniya: to'plam ichida ikki post orasi (tick 60 s da bir)
+TASHCO_KUTING = 15 * 60         # soniya: «kuting» deyilib, muddati aytilmasa
 TASHCO_QAYTA = {'telefon': 5, 'aksessuar': 5}   # necha kunda qayta (6519, Owner #4799)
 TASHCO_QAYTA_MAX = 60
 # 5707: kanal posti forward qilinsa (albom / kollaj) TashComp'da rasm(lar) bo'lib, richtext va tugmalarsiz ketardi (4815 dan).
@@ -10821,6 +10859,8 @@ def _tc_sukut():
             #   necha kunda qayta, ikki post orasi (daqiqa), aksessuar o'zi chiqishi (y — yoqilgan, n — kuniga)
             'v': 2, 'tr': {'tc': {}, 'kanal': {}}, 'bo': {'tc': {}, 'kanal': {}}, 'pk': {'tc': {}, 'kanal': {}}, 'rt': {'tc': {}, 'kanal': {}},
             'q': dict(TASHCO_QAYTA), 'or': TASHCO_ORALIQ_SUKUT, 'ak': {'y': 0, 'n': 13, 'd': '', 's': 0},
+            # 6318: to'plam — n, s sozlama; q — boshlanganidan qolgani, b — boshlangan vaqti, k — shu vaqtgacha kutiladi
+            'tp': {**TASHCO_TOPLAM, 'q': 0, 'b': 0, 'k': 0},
             'ay': {'n': 0, 'r': [], 'b': 0, 'd': '', 's': 0}}   # #4250: aylanma — _tc_aylanma_tick
 
 
@@ -10843,6 +10883,12 @@ def _tc_tozala_6519(s, h):
         v = lug(h.get('q')).get(k)
         if isinstance(v, int) and 1 <= v <= TASHCO_QAYTA_MAX:
             s['q'][k] = v
+    tp = lug(h.get('tp'))
+    for k, (a, b) in {**TASHCO_TOPLAM_CHEGARA, 'q': (0, TASHCO_TOPLAM_CHEGARA['n'][1]), 'b': (0, 1 << 40), 'k': (0, 1 << 40)}.items():
+        try:
+            s['tp'][k] = min(b, max(a, int(tp.get(k, s['tp'][k]))))
+        except (TypeError, ValueError):
+            pass
     ak = lug(h.get('ak'))
     try:
         s['ak'] = {'y': 1 if ak.get('y') else 0, 'n': min(TASHCO_AYLANMA_MAX, max(0, int(ak.get('n', 13)))),
@@ -11274,6 +11320,7 @@ def _tc_ish_eskir(h):
         _TC_JOY['izoh'] = f"⚠️ №{ish['num']}: Jasur 1 soatda olmadi — kompyuter yoqiqmi?"
         if ish.get('sabab') == 'sardor':
             h['tn'].insert(0, {'n': ish.get('n') or [int(ish['num'])]})   # 4909: yuborilmagan — navbat boshiga qaytadi
+            _tc_toplam_qaytar(h, ish)
         elif ish.get('sabab') == 'aylanma':   # #4250: kompyuter o'chiq edi — shu e'lon boshga qaytadi
             ay = h['ay']
             ay['r'] = [str(ish['num'])] + [n for n in ay['r'] if n != str(ish['num'])]
@@ -11852,6 +11899,7 @@ def tashco_ish_ber():
     if not elon or elon_status(elon) != 'active':
         with _tc_qulf:
             _sn_tc_xato(h, ish, "endi faol emas")   # 4909
+            _tc_toplam_qaytar(h, ish)
             h['ish'] = {}
             _TC_JOY['izoh'] = f"⚠️ №{num} endi faol emas (sotilgan?) — o'tkazib yuborildi."
         tashco_saqla()
@@ -11864,6 +11912,7 @@ def tashco_ish_ber():
         if not javob:
             with _tc_qulf:
                 _sn_tc_xato(h, ish, xato)   # 4909
+                _tc_toplam_qaytar(h, ish)
                 h['ish'] = {}
                 _TC_JOY['izoh'] = f"⚠️ №{num}: {xato}"
             tashco_saqla()
@@ -11883,7 +11932,7 @@ def tashco_natija(num, mid, usul, xato=''):
         if not ish.get('num') or str(ish['num']) != str(num):
             return {'ok': False, 'xato': "bunday ish yo'q"}
         kalit, h['ish'] = ish['k'], {}
-        sinov = False
+        sinov, kuting = False, False
         if mid:
             _fonda(karta_belgila, 'tc', [{'num': ish.get('n') or [int(n) for n in _tc_tg_azolar(h, str(num))] or [int(num)],
                                           'chiqqan': True, 'post': str(int(mid))}])   # 4909: «Chiqqan» ga havola
@@ -11895,9 +11944,13 @@ def tashco_natija(num, mid, usul, xato=''):
                 h['sinov'] = {'num': int(num), 'mid': int(mid), 'ts': int(time.time())}
                 sinov = True
             _TC_JOY['izoh'] = f'✅ №{num} → {TASHCO_NOM[kalit]}'
+        elif _tc_kuting(h, ish, xato):
+            kuting = True
+            _TC_JOY['izoh'] = f"⏳ №{num}: {_tc_vaqt(h['tp']['k'])[-5:]} gacha kutiladi"
         else:
             h['log'][str(num)] = int(time.time() - TASHCO_HAFTA + 86400)   # bugun qayta urinilmaydi
             _sn_tc_xato(h, ish, str(xato))   # 4909
+            _tc_toplam_qaytar(h, ish)
             _TC_JOY['izoh'] = f'❌ №{num} yuborilmadi (Jasur): {str(xato)[:150]}'
     tashco_saqla()
     if mid:
@@ -11905,6 +11958,8 @@ def tashco_natija(num, mid, usul, xato=''):
         if sinov:
             send_msg(ADMIN_ID, f"🏷 TashkentComp'ga birinchi e'lon chiqdi: №{num} ({TASHCO_NOM[kalit]})\n"
                                f"{tashco_link(mid)}\n\nKo'rib chiqing — hammasi joyida bo'lsa, panelda «👀 Ko'rdim».")
+    elif kuting:
+        logger.info(f'tashco №{num}: kuting — {str(xato)[:150]}')
     else:
         logger.warning(f'tashco №{num}: Jasur yubora olmadi — {str(xato)[:150]}')
         send_msg(ADMIN_ID, f"⚠️ TashkentComp: №{num} yuborilmadi (Jasur): {html_escape(str(xato)[:150])}")
