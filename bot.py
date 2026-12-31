@@ -806,10 +806,19 @@ def elon_qavs(item, lang='uz'):
     return ', '.join(x for x in (elon_xotira(item), xususiyat_matn(item, lang)) if x)
 
 
-def holati_matni(cond):
-    """condition bo'yicha (uz_qator, ru_qator, emoji). 6524: batareya sikli xaridorga yozilmaydi — faqat saytda, adminga."""
+def tel_gilof(model):
+    """6528: telefon g'ilofi (Sardor olx/store.js telGilof bilan bir xil shart). Quloqchin / soat g'ilofi — yo'q."""
+    model = model if isinstance(model, dict) else {}
+    return str(model.get('series')) == 'gilof' and 'uchun' in str(model.get('nameUz') or '').lower()
+
+
+def holati_matni(cond, model=None):
+    """condition bo'yicha (uz_qator, ru_qator, emoji). 6524: batareya sikli xaridorga yozilmaydi — faqat saytda, adminga.
+    6528 (Owner): telefon g'iloflari hammasi yangi — Store'da «ishlatilgan» yoki holatisiz turgani ham (Store o'zgarmaydi)."""
     if cond == 'new':
         return ("Yangi ochilmagan!", "Новое запечатанное!", "📦")
+    if tel_gilof(model):
+        return ("Yangi", "Новое", "📦")
     if cond == 'openbox':
         return ("Yangi Openbox!", "Новое Опенбокс!", "📦")   # epaqa: «Yengi» → «Yangi» (imlo)
     # used
@@ -1950,7 +1959,7 @@ def build_elon(item, models_by_id):
     mos_txt = mos_line(model, models_by_id, 'uz', name_uz)
     izoh_txt = izoh_matni(item, 'uz')   # G12 K2
 
-    cond_uz, cond_ru, cond_emoji = holati_matni(cond)
+    cond_uz, cond_ru, cond_emoji = holati_matni(cond, model)
 
     # (g_base/k_base/m_base o'zgaruvchilari olib tashlandi — add_prem() emoji'ni
     #  PREMIUM dan o'zi oladi, ular hech qayerda ishlatilmasdi)
@@ -2307,7 +2316,7 @@ def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=Fals
     color = html_escape(clean_color(elon.get('color') or ''))
     price = str(elon.get('price', '') or '').replace('.0', '')
     old = str(elon.get('oldPrice', '') or '').replace('.0', '')
-    cond_uz, cond_ru, cond_emoji = holati_matni(elon.get('condition', 'used') or 'used')
+    cond_uz, cond_ru, cond_emoji = holati_matni(elon.get('condition', 'used') or 'used', model)
     e = (lambda k: _rich_emoji(k)) if premium else (lambda k: PREMIUM[k][0])
     # 3184.5: sarlavha emojisi va tegi — e'lon turidan (ilgari hammasi 📱 #phone: g'ilof ham, zaryadlovchi ham).
     #     Telefon (premium) — G logo, avvalgidek
@@ -4557,7 +4566,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
         narx = f'<ul><li><b>{_rich_emoji("money") if premium else "💰"} Narxi / Цена: {n}</b></li></ul>'
 
     # 3189 (A62): holati hammasida bir xil — bitta qator, farqli — har rang qatorida
-    hol = lambda e: holati_matni(e.get('condition', 'used') or 'used')
+    hol = lambda e: holati_matni(e.get('condition', 'used') or 'used', models.get(str(e.get('specId', '') or '')))
     hollar = {hol(e) for e in faol}
     holat = ''
     if len(hollar) == 1:
@@ -6554,7 +6563,7 @@ def build_olx_text(item, models_by_id):
     spec_uz = model.get('specUz', '') or ''
     spec_ru = model.get('specRu', '') or ''
 
-    cond_uz, cond_ru, _ = holati_matni(cond)
+    cond_uz, cond_ru, _ = holati_matni(cond, model)
     # 3218: sarlavha — kanal posti bilan bir xil (e'lonning o'z nomi + qavsda xotira / xususiyat)
     qavs = elon_qavs(item)
     sarlavha = (elon_nomi(item, model, 'uz') + ('' if toliq_nommi(item) else (f" ({qavs})" if qavs else ''))).strip()   # 4805
@@ -10471,7 +10480,7 @@ def inline_natija(elon, models):
     rang = clean_color(elon.get('color') or '')
     sarlavha = nom if toliq_nommi(elon) else nom + (f' ({xotira})' if xotira else '') + (f' {rang}' if rang else '')   # 4805
     narx = str(elon.get('price', '') or '').replace('.0', '')
-    cond_uz, _cond_ru, _emoji = holati_matni(elon.get('condition', 'used') or 'used')
+    cond_uz, _cond_ru, _emoji = holati_matni(elon.get('condition', 'used') or 'used', model)
     izoh = ' · '.join(x for x in (_arenda_narx(elon) or (f'{narx}$' if narx else ''), cond_uz, f'№{num}') if x)
     src = {u: f'tg://photo?id=r{i}' for i, u in enumerate(rasmlar)}
     return {
@@ -10854,7 +10863,7 @@ def _tc_sukut():
     return {'yoq': False, 'korildi': False, 'pauza': False, 'kun': 5, 'bosh': 9, 'oxir': 23,
             'b': {k: {'on': 1, 'n': 0} for k in TASHCO_NOM},
             'log': {}, 'oxirgi': [], 'klon': {}, 'kunlik': {}, 'sinov': {}, 'ish': {}, 'w': {},
-            'rk': TASHCO_REJA_KUN, 'reja': {}, 'tg': {},
+            'rk': TASHCO_REJA_KUN, 'reja': {}, 'tg': {}, 'np': {},   # 6530: nusxa guruhdagi postlar — _tc_nusxa
             'kn': [], 'tn': [], 'kt': 0, 'kw': [],   # 4909: Sardor sayti navbati (kanal / TashComp)
             # 6519: karta tartibi {joy: {bo'lim: [num]}}, qo'lda bo'lim {joy: {num: kalit}}, posti pastki qismi {joy: {num: och|nom}},
             #   necha kunda qayta, ikki post orasi (daqiqa), aksessuar o'zi chiqishi (y — yoqilgan, n — kuniga)
@@ -10934,6 +10943,7 @@ def _tc_tozala(h):
     if isinstance(h.get('reja'), dict):   # 5476: {num: {t, k, h: 'b'|'ok', bt, mid}}
         s['reja'] = {str(n): r for n, r in h['reja'].items()
                      if str(n).isdigit() and isinstance(r, dict) and isinstance(r.get('t'), (int, float)) and r.get('k') in TASHCO_NOM}
+    s['np'] = _tc_np_tozala(h.get('np'))
     s['kn'], s['tn'] = _sn_tozala(h.get('kn')), _sn_tozala(h.get('tn'))   # 4909
     s['kt'] = 1 if h.get('kt') else 0
     _tc_tozala_6519(s, h)
@@ -10982,7 +10992,7 @@ def tashco_saqla():
         chegara = time.time() - (max(7, *h['q'].values()) + 1) * 86400
         h['log'] = {k: v for k, v in h['log'].items() if v >= chegara}
         h['oxirgi'] = h['oxirgi'][-10:]
-        matn = json.dumps(h, ensure_ascii=False, separators=(',', ':'))
+        matn = _tc_np_sigdir(h)
     j = _kk_sheet('tashcoHolat', timeout=20, yoz=1, j=matn)
     ok = bool(j and j.get('ok'))
     _TC_JOY['iflos'] = not ok
@@ -11076,14 +11086,18 @@ def tashco_yubor(num, klonga=False, kalit=None):
     return (mid, usul, kalit, '') if mid else (None, '', kalit, xato)
 
 
-def _tc_rich(chat, thread, elon, models, kalit):
+def _tc_rich(chat, thread, elon, models, kalit, message_id=None):
     """Kanal posti yasovchisi (kanal_rich) bilan — kanalga yuborgandek (rasm, rich matn, tugmalar). (mid, xato).
-    chat oddiy (Joy emas) va mavzu aniq: _TgReq mavzusiz (General'ga) qayta yubormaydi."""
+    chat oddiy (Joy emas) va mavzu aniq: _TgReq mavzusiz (General'ga) qayta yubormaydi.
+    message_id (6530) — yangi post emas, o'sha post tahrirlanadi."""
     yon = post_yonalish(elon, models, TASHCO_YON.get(kalit, 'pc'))
     elon, models = _karta_ustiga(elon, models, 'tc')   # 4909
     html, media, _ = kanal_rich(elon, models, yonalish=yon, joy='tc')
 
     def yub(h, md):
+        if message_id:
+            ok, x = edit_rich(chat, message_id, h, media=md)
+            return {'ok': ok, 'result': {'message_id': int(message_id)}, 'description': x}
         rich = {'html': h}
         if md:
             rich['media'] = md
@@ -11095,7 +11109,7 @@ def _tc_rich(chat, thread, elon, models, kalit):
         except Exception as ex:
             return {'ok': False, 'description': f'tarmoq: {type(ex).__name__}'}
     j = yub(html, media)
-    if not j.get('ok') and media:
+    if not j.get('ok') and media and not _tc_noaniq(j.get('description')) and not _tc_post_yoq(j.get('description')):
         j = yub(build_rich_html(_rasmturi_elon(elon, 'tc')[0], models, premium=False, belgi=True, yonalish=yon, joy='tc',
                                 kollaj=_rasmturi_elon(elon, 'tc')[1]), None)
     if j.get('ok'):
@@ -11220,8 +11234,8 @@ def _tc_guruh_sarlavha(azolar, models, kalit):
     return {'nomUz': uz, 'nomRu': nom('ru') or uz}
 
 
-def _tc_guruh_post(chat, thread, nums, kalit):
-    """Bir nechta e'lon — mavzuga BITTA post (rang guruhi yasovchisi, har qatorda o'z nomi / narxi / havolasi). (mid, xato)."""
+def _tc_guruh_html(nums, kalit):
+    """Bir nechta e'lon — bitta post matni (rang guruhi yasovchisi, har qatorda o'z nomi / narxi / havolasi). (html, xato)."""
     azolar, models = [], {}
     for n in nums:
         e, m = elon_cache_get(str(n))
@@ -11231,9 +11245,20 @@ def _tc_guruh_post(chat, thread, nums, kalit):
     if not azolar:
         return None, "e'lonlar faol emas"
     try:
-        html = guruh_post_qur(_tc_guruh_sarlavha(azolar, models, kalit), azolar, models, {}, aralash=True, joy='tc')
+        return guruh_post_qur(_tc_guruh_sarlavha(azolar, models, kalit), azolar, models, {}, aralash=True, joy='tc'), ''
     except Exception as ex:
         return None, f'post yasalmadi: {type(ex).__name__}'
+
+
+def _tc_guruh_post(chat, thread, nums, kalit, message_id=None, html=None):
+    """Guruh posti — mavzuga BITTA post; message_id (6530) — o'sha post tahrirlanadi. (mid, xato)."""
+    if not html:
+        html, xato = _tc_guruh_html(nums, kalit)
+        if not html:
+            return None, xato
+    if message_id:
+        ok, xato = edit_rich(chat, message_id, html)
+        return (int(message_id), '') if ok else (None, xato[:200])
     j = {'chat_id': chat, 'rich_message': {'html': html}}
     if thread:
         j['message_thread_id'] = thread
@@ -11439,6 +11464,8 @@ def tashco_reja_ber(band=None):
         if elon and not ish:
             post, xato = _tc_jasurga_post(elon, models, k, h)
             ish = tashco_ish_shakl(num, elon, k, post) if post else None
+            if post and post[-1] is True and num in reja:
+                reja[num]['km'] = post[1]   # 6530
         if ish:
             ishlar.append(dict(ish, vaqt=int(t)))
         else:
@@ -11448,6 +11475,7 @@ def tashco_reja_ber(band=None):
     if xatolar:
         with _tc_qulf:
             _TC_JOY['izoh'] = "⚠️ Rejaga qo'yilmadi — " + '; '.join(xatolar)[:300]
+    if xatolar or ishlar:   # 6530: yangi postlar raqami ham saqlansin
         tashco_saqla()
     if ishlar or ochir:
         logger.info(f'tashco reja: {len(ishlar)} ta Jasurga, {len(ochir)} ta o‘chirish')
@@ -11475,6 +11503,10 @@ def tashco_reja_natija(natija=None, ochirildi=None):
                 h['log'][num] = int(r['t'])   # haftalik chegara — chiqish vaqtidan
                 _tc_tg_log(h, num, r['t'])   # 4869: guruh a'zolari ham
                 soni += 1
+            elif r.get('km') and _tc_post_yoq(n.get('xato')):   # 6530: posti o'chirilgan — yangi post bilan qayta rejalanadi
+                reja.pop(num, None)
+                _tc_nusxa_unut(h, r['km'])
+                _TC_JOY['reja_kerak'] = True
             else:
                 reja.pop(num, None)
                 h['log'][num] = int(time.time() - TASHCO_HAFTA + 86400)   # bugun qayta urinilmaydi
@@ -11867,19 +11899,118 @@ def _tc_ish_azolar(ish):
     return azo if len(azo) > 1 else []
 
 
+# 6530 (Owner #5132): nusxa guruhga e'lon BIR MARTA tushadi. Post raqami holatda (`np`): c — guruh, y — {'num.mavzu': 'mid.iz'},
+#   g — [[mid, iz, mavzu, [num, …]], …]. iz — post matnining qisqa izi: o'zgarmagan — so'rov ham ketmaydi, o'zgargan — tahrir.
+_tc_nusxa_qulf = threading.Lock()
+TASHCO_HOLAT_MAX = 8300   # Apps Script 8500 belgidan uzunini saqlamaydi
+
+
+def _tc_noaniq(xato):
+    """Natijasi noaniq yoki vaqtinchalik xato (tarmoq, 429, 5xx) — yangi post yasalmaydi."""
+    return bool(re.search(r'^tarmoq|too many requests|retry after|internal server|bad gateway|gateway time|unavailable|restart',
+                          str(xato or ''), re.I))
+
+
+def _tc_post_yoq(xato):
+    """Post o'chirilgan yoki uni tahrirlab / uzatib bo'lmaydi."""
+    return bool(re.search(r"message to (edit|forward) not found|message can.t be edited|MESSAGE_ID_INVALID|MESSAGE_IDS_EMPTY"
+                          r"|MESSAGE_AUTHOR_REQUIRED|MESSAGE_EDIT_TIME_EXPIRED", str(xato or ''), re.I))
+
+
+def _tc_np_tozala(np):
+    np = np if isinstance(np, dict) else {}
+    y, g = np.get('y'), np.get('g')
+    return {'c': np.get('c') or 0,
+            'y': {k: v for k, v in (y if isinstance(y, dict) else {}).items()
+                  if re.fullmatch(r'\d+\.\d+', str(k)) and re.fullmatch(r'\d+\.\w+', str(v))},
+            'g': [x for x in (g if isinstance(g, list) else []) if isinstance(x, list) and len(x) == 4 and isinstance(x[3], list)]}
+
+
+def _tc_np_sigdir(h):
+    """Holat JSON'i. Sig'masa — avval sotilganlarining, keyin eng eski ishlatilgan postlar raqami tushiriladi."""
+    yoz = lambda: json.dumps(h, ensure_ascii=False, separators=(',', ':'))
+    matn, np = yoz(), h.get('np') or {}
+    if len(matn) <= TASHCO_HOLAT_MAX or not np.get('y'):
+        return matn
+    oldin = len(np['y'])
+    by_num = _ELON_CACHE.get('by_num') or {}
+    for k in [k for k in np['y'] if elon_status(by_num.get(k.split('.')[0]) or {'status': 'active'}) == 'sold']:
+        del np['y'][k]
+    matn = yoz()
+    while len(matn) > TASHCO_HOLAT_MAX and np['y']:
+        del np['y'][next(iter(np['y']))]
+        matn = yoz()
+    logger.warning(f"tashco: holat to'ldi — nusxa postlari {oldin} → {len(np['y'])} ({len(matn)} belgi)")
+    return matn
+
+
+def _tc_nusxa_unut(h, mid):
+    """Post guruhda yo'q ekan — raqami o'chiriladi (keyingi safar bitta yangi post)."""
+    np = h.get('np') or {}
+    np['y'] = {k: v for k, v in (np.get('y') or {}).items() if v.split('.')[0] != str(mid)}
+    np['g'] = [x for x in np.get('g') or [] if x[0] != int(mid)]
+
+
+def _tc_nusxa(h, chat, thread, elon, models, kalit, azo):
+    """Nusxa guruhdagi YAGONA post: bor — o'sha (o'zgargan bo'lsa tahrirlab), yo'q — yangi.
+    ((chat, mid, eskimi), '') yoki (None, xato)."""
+    with _tc_nusxa_qulf:
+        if azo:
+            html, xato = _tc_guruh_html(azo, kalit)
+            if not html:
+                return None, xato
+        else:   # iz doim manzilli matndan: file_id keyin ma'lum bo'lsa ham post o'zgargan hisoblanmaydi
+            e2, m2 = _karta_ustiga(elon, models, 'tc')
+            e2, kollaj = _rasmturi_elon(e2, 'tc')
+            html = build_rich_html(e2, m2, premium=False, belgi=True, joy='tc', kollaj=kollaj,
+                                   yonalish=post_yonalish(e2, m2, TASHCO_YON.get(kalit, 'pc')))
+        iz = hashlib.sha1(html.encode()).hexdigest()[:6]
+        with _tc_qulf:
+            np = h['np'] = _tc_np_tozala(h.get('np'))
+            if np['c'] != chat:   # nusxa guruh almashgan — eski raqamlar yaroqsiz
+                np.update(c=chat, y={}, g=[])
+            nums = [int(n) for n in azo or []]
+            kalit_y = f"{_gnum(elon)}.{thread}"
+            if azo:   # tarkibi o'zgargan guruh ham — a'zolari eng ko'p mos kelgani
+                mos = [x for x in np['g'] if x[2] == thread and set(x[3]) & set(nums)]
+                eski = max(mos, key=lambda x: len(set(x[3]) & set(nums)), default=None)
+                mid, eski_iz = (eski[0], eski[1]) if eski else (0, '')
+            else:
+                mid, _, eski_iz = np['y'].get(kalit_y, '0.').partition('.')
+                mid = int(mid)
+        yub = ((lambda m: _tc_guruh_post(chat, thread, azo, kalit, m, html)) if azo else
+               (lambda m: _tc_rich(chat, thread, elon, models, kalit, m)))
+        eskimi = bool(mid)
+        if mid and iz != eski_iz:
+            ok, xato = _429_bilan(yub, mid)
+            if not ok:
+                if not _tc_post_yoq(xato):
+                    return None, xato
+                eskimi = False
+        if not eskimi:
+            yangi, xato = _429_bilan(yub, None)
+            if not yangi:
+                return None, xato
+        with _tc_qulf:
+            if mid:
+                _tc_nusxa_unut(h, mid)
+            mid = mid if eskimi else int(yangi)
+            if azo:
+                h['np']['g'].append([mid, iz, thread, nums])
+            else:
+                h['np']['y'][kalit_y] = f'{mid}.{iz}'   # oxiriga — eng yangi ishlatilgani
+        return (chat, mid, eskimi), ''
+
+
 def _tc_jasurga_post(elon, models, kalit, h, azo=None):
-    """4815, 6310: bot e'lonni logotipli post qilib NUSXA guruhning bo'lim mavzusiga chiqaradi, Jasur
-    shuni TashComp'ga forward qiladi (tugmalar saqlanadi). ((chat, mid), '') yoki (None, xato)."""
+    """4815, 6310: bot e'lonni logotipli post qilib NUSXA guruhning bo'lim mavzusiga chiqaradi (bir marta — _tc_nusxa), Jasur
+    shuni TashComp'ga forward qiladi (tugmalar saqlanadi). ((chat, mid, eskimi), '') yoki (None, xato)."""
     chat = tashco_klon_id()
     thread = int(((h.get('klon') or {}).get('m') or {}).get(kalit) or 0)
     if not chat or not thread or chat == TASHCO_NISHON:
         return None, 'NUSXA guruh sozlanmagan (/tashco)'
     azo = azo or (_tc_tg_azolar(h, elon.get('num')) if kalit != 'aksessuar' else [])   # 4869: guruh — bitta post
-    if azo:
-        mid, xato = _429_bilan(_tc_guruh_post, chat, thread, azo, kalit)
-    else:
-        mid, xato = _tc_rich(chat, thread, elon, models, kalit)
-    return ((chat, mid), '') if mid else (None, xato)
+    return _tc_nusxa(h, chat, thread, elon, models, kalit, azo)
 
 
 def tashco_ish_ber():
@@ -11905,6 +12036,7 @@ def tashco_ish_ber():
             _TC_JOY['izoh'] = f"⚠️ №{num} endi faol emas (sotilgan?) — o'tkazib yuborildi."
         tashco_saqla()
         return {'ok': True, 'ish': None}
+    post = None
     azo = _tc_ish_azolar(ish)   # 6510: karta guruhi — birinchisining posti emas, hammasi bitta postda
     javob = None if azo else tashco_ish_shakl(num, elon, kalit)
     if not javob:
@@ -11921,6 +12053,7 @@ def tashco_ish_ber():
     with _tc_qulf:
         if (h.get('ish') or {}).get('num') == ish['num']:
             h['ish']['holat'], h['ish']['bt'] = 'berildi', int(time.time())
+            h['ish']['km'] = post[1] if post and post[-1] is True else 0   # 6530: oldingi post uzatilyapti
     tashco_saqla()
     return {'ok': True, 'ish': javob}
 
@@ -11945,6 +12078,10 @@ def tashco_natija(num, mid, usul, xato=''):
                 h['sinov'] = {'num': int(num), 'mid': int(mid), 'ts': int(time.time())}
                 sinov = True
             _TC_JOY['izoh'] = f'✅ №{num} → {TASHCO_NOM[kalit]}'
+        elif ish.get('km') and _tc_post_yoq(xato):   # 6530: posti guruhdan o'chirilgan — bitta yangisi bilan darrov qayta
+            _tc_nusxa_unut(h, ish['km'])
+            h['ish'] = dict(ish, holat='kut', ts=int(time.time()), km=0)
+            kuting = True
         elif _tc_kuting(h, ish, xato):
             kuting = True
             _TC_JOY['izoh'] = f"⏳ №{num}: {_tc_vaqt(h['tp']['k'])[-5:]} gacha kutiladi"
@@ -13122,7 +13259,7 @@ def send_elon_card(chat_id, num):
     xotira = html_escape(elon_qavs(elon))   # BUGUN260-7: xotira + xususiyat
     rang = html_escape(clean_color(elon.get('color', '')))
     narx = str(elon.get('price', '') or '').replace('.0', '')
-    cond_uz, cond_ru, cond_emoji = holati_matni(elon.get('condition', 'used'))
+    cond_uz, cond_ru, cond_emoji = holati_matni(elon.get('condition', 'used'), model)
     qatorlar = [f"📱 <b>{nom}</b>" + (f" ({xotira})" if xotira else '') + (f" {rang}" if rang else ''),
                 f"№{num}",
                 '']
