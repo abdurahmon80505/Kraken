@@ -266,8 +266,8 @@ sinov('pauzada ketmaydi', not H['ish'])
 H['pauza'] = False
 bot.tashco_tick()
 sinov('keyingisi — 7', str(H['ish'].get('num')) == '7', H['ish'])
-bot.tashco_natija(7, 0, 'f', 'FLOOD_WAIT')
-sinov('xato — sababi bilan', H['tn'][-1] == {'n': [7], 'h': 'x', 'x': 'FLOOD_WAIT', 't': H['tn'][-1]['t']}, H['tn'])
+bot.tashco_natija(7, 0, 'f', 'CHAT_WRITE_FORBIDDEN')
+sinov('xato — sababi bilan', H['tn'][-1] == {'n': [7], 'h': 'x', 'x': 'CHAT_WRITE_FORBIDDEN', 't': H['tn'][-1]['t']}, H['tn'])
 sinov('qayta bosilsa — olinadi', bot.sardor_yubor('tc', [[7]])['qoshildi'] == 1 and all(not x.get('h') for x in H['tn']), H['tn'])
 sinov('chiqqani qayta olinmaydi', bot.sardor_yubor('tc', [[8]])['natija'][0]['xato'] == 'yaqinda chiqqan')   # 6519: muddat — bo'lim sozlamasi
 H['kunlik'] = {**bot._tc_bugun(H), 's': H['kun']}
@@ -284,6 +284,112 @@ sinov('sozlama: kuniga nechta', bot.sardor_amal({'amal': 'boshqar', 'buyruq': 'k
 hol = bot.sardor_holat()['tc']
 sinov('holat: soatlar, son, navbat', hol['kun'] == H['kun'] and hol['bosh'] == H['bosh'] and len(hol['tn']) == 2, hol)
 sinov('begona buyruq — yo\'q', not bot.sardor_amal({'amal': 'boshqar', 'buyruq': 'bir'})['ok'])
+
+print("— To'plam bilan (6318)")
+asl = bot.time.time, bot._tc_soniya, bot._tc_bugun
+SOAT = [bot._tc_kun0(1_800_000_000) + 9 * 3600.0]   # Toshkent 09:00
+bot.time.time = lambda: SOAT[0]
+bot._tc_soniya = lambda *a: SOAT[0] - bot._tc_kun0(SOAT[0])
+KUNLAR = {}
+bot._tc_bugun = lambda h: KUNLAR.setdefault(bot._tc_kun0(SOAT[0]), {'sana': str(bot._tc_kun0(SOAT[0])), 's': 0, 'b': {}})
+
+
+def toplam_boshla(nechta, **k):
+    KUNLAR.clear()
+    SOAT[0] = bot._tc_kun0(SOAT[0]) + 86400 + 9 * 3600
+    boshla(qosh=[elon(n, tashco='telefon') for n in range(20, 20 + nechta)])
+    h = bot._TC_JOY['h']
+    h.update({'korildi': True, 'kun': 60, 'tn': [{'n': [n]} for n in range(20, 20 + nechta)], **k})
+    return h
+
+
+def yur(daqiqa, javob=lambda n: ('ok', ''), chiq=None):
+    """Har daqiqa tick; Jasur ishni oladi va javob beradi. [(daqiqa, №)] — Telegram'ga chiqqanlari."""
+    chiq, bosh = [] if chiq is None else chiq, SOAT[0]
+    while SOAT[0] < bosh + daqiqa * 60:
+        bot.tashco_tick()
+        ish = bot._TC_JOY['h']['ish']
+        if ish.get('holat') == 'kut' and not bot._TC_JOY['h']['pauza']:
+            ish['holat'], ish['bt'] = 'berildi', int(SOAT[0])
+            hol, xato = javob(ish['num'])
+            if hol == 'ok':
+                chiq.append((round((SOAT[0] - bosh) / 60), ish['num']))
+            if hol != 'jim':
+                bot.tashco_natija(ish['num'], 900 + ish['num'] if hol == 'ok' else 0, 'f', xato)
+        SOAT[0] += 60
+    return chiq
+
+
+def qayta_yur():
+    """Bot o'chib yondi: holat jadvaldan o'qiladi."""
+    bot._TC_JOY['h'] = bot._tc_tozala(json.loads(json.dumps(bot._TC_JOY['h'])))
+    return bot._TC_JOY['h']
+
+
+H = toplam_boshla(12)
+c = yur(300)
+sinov("5 tadan, 2 soatda bir, orasida tanaffus", [x[0] for x in c] == [0, 1, 2, 3, 4, 120, 121, 122, 123, 124, 240, 241], c)
+sinov("tartib saqlanadi, takror yo'q", [x[1] for x in c] == list(range(20, 32)), c)
+
+H = toplam_boshla(8, kun=3)
+c = yur(14 * 60)
+sinov("kunlik chegara to'plam o'rtasida tugaydi", [x[0] for x in c] == [0, 1, 2] and len(H['tn']) == 5, c)
+SOAT[0] = bot._tc_kun0(SOAT[0]) + 86400 + 9 * 3600
+c = yur(60)
+sinov("ertasiga qolganidan davom etadi", [x[1] for x in c] == [23, 24, 25], c)
+
+H = toplam_boshla(5)
+XATO = ['A wait of 600 seconds is required', "Jasur qo'riqchisi: 15 daqiqa o‘tmagan"]
+sorov = []
+
+
+def kuting(n):
+    sorov.append(n)
+    return ('xato', XATO.pop(0)) if n in (22, 23) and XATO and sorov.count(n) == 1 else ('ok', '')
+
+
+c = yur(60, kuting)
+sinov("«kuting» — aytilgancha kutadi, o'sha postdan davom etadi", [x[1] for x in c] == [20, 21, 22, 23, 24] and c[2][0] >= 12 and c[3][0] >= c[2][0] + 15, c)
+sinov("«kuting» — xato deb belgilanmaydi", not H['tn'] and len(sorov) == 7, (H['tn'], sorov))
+
+H = toplam_boshla(7)
+c = yur(2)
+H = qayta_yur()
+sinov("uzilganda qolgani saqlangan", H['tp']['q'] == 3 and len(H['tn']) == 5, H['tp'])
+c = yur(30, chiq=c)
+sinov("uzilgandan keyin to'plam 5 taga yetadi, takror yo'q", [x[1] for x in c] == [20, 21, 22, 23, 24], c)
+
+H = toplam_boshla(5)
+c = yur(100, lambda n: ('jim', '') if n == 21 else ('ok', ''))
+sinov("natija yetmadi — shu post qayta yuborilmaydi", [x[1] for x in c] == [20] and H['ish']['num'] == 21, c)
+c = yur(60, chiq=c)
+sinov("keyin qolgani chiqadi", [x[1] for x in c] == [20, 22, 23, 24] and H['tn'][-1].get('h') == 'x' and H['tn'][-1]['n'] == [21], c)
+
+H = toplam_boshla(6)
+c = yur(5, lambda n: ('xato', 'CHAT_WRITE_FORBIDDEN') if n == 21 else ('ok', ''))
+sinov("yaroqsiz post to'plam o'rnini yemaydi", yur(5, chiq=c) and [x[1] for x in c] == [20, 22, 23, 24, 25], c)
+
+H = toplam_boshla(6, pauza=True)
+sinov("pauzada hech narsa ketmaydi", yur(300) == [] and len(H['tn']) == 6 and H['pauza'] is True and H['tp']['q'] == 0, H['tp'])
+H = toplam_boshla(6)
+c = yur(2)
+H['pauza'] = True
+sinov("to'plam o'rtasida pauza — to'xtaydi", yur(60) == [] and len(H['tn']) == 4, H['tn'])
+
+eski = {k: v for k, v in bot._tc_sukut().items() if k != 'tp'}
+eski.update(pauza=True, kun=57, bosh=8, oxir=22, **{'or': 90})
+t = bot._tc_tozala(eski)
+sinov("eski holatga sukut qo'shiladi, qolgani o'zgarmaydi", {k: v for k, v in t.items() if k != 'tp'} == eski and (t['tp']['n'], t['tp']['s']) == (5, 2), t)
+sinov("buzuq sozlama — chegarada", bot._tc_tozala({'tp': {'n': 99, 's': 0, 'q': 'x'}})['tp'] == {'n': 10, 's': 1, 'q': 0, 'b': 0, 'k': 0})
+H = toplam_boshla(9)
+bot._sozlama_saqla = lambda eski: ''
+r = bot.sardor_amal({'amal': 'sozlama', 'yoz': {'toplam': 3, 'soat': 4}})
+sinov("sozlama yoziladi", r['ok'] and (r['sozlama']['toplam'], r['sozlama']['soat']) == (3, 4), r)
+c = yur(300)
+sinov("sozlama ishlaydi: 3 tadan, 4 soatda bir", [x[0] for x in c] == [0, 1, 2, 240, 241, 242], c)
+sinov("chegaradan tashqari — yo'q", [bot.sardor_amal({'amal': 'sozlama', 'yoz': y}).get('xato') for y in ({'toplam': 11}, {'toplam': 0}, {'soat': 25}, {'soat': True})]
+      == ['toplam', 'toplam', 'soat', 'soat'])
+bot.time.time, bot._tc_soniya, bot._tc_bugun = asl
 
 print('— TashComp aylanmasi (#4250)')
 boshla()

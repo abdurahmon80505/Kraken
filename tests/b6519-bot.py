@@ -223,7 +223,16 @@ def tahlil(out):
 
 teng('aylanma: kuniga 5 telefon, ≥ 75 daqiqa, 9–23', tahlil(yurgiz()), ([5], True, True))
 teng("aksessuar o'chiq — chiqmaydi", {x[2] for x in yurgiz(2)}, {'telefon'})
-teng('uzun navbat aylanmani to‘xtatmaydi', tahlil(yurgiz(navbat=60)), ([5], True, True))
+o = yurgiz(navbat=60)   # 6318: navbat to'plam bilan — ichida qisqa tanaffus, to'plamlar va telefon orasi eskicha
+teng('uzun navbat aylanmani to‘xtatmaydi', tahlil(o)[::2], ([5], True))
+tplar = []
+for x, oldingi in zip(o, [None] + o):
+    if oldingi and x[0] - oldingi[0] < 75 * 60:
+        tplar[-1].append(x)
+    else:
+        tplar.append([x])
+teng("6318: to'plam 5 tadan oshmaydi, telefon aylanmasi to'plam ichiga aralashmaydi",
+     (max(map(len, tplar)), any(len(t) > 1 and any(x[2] == 'telefon' for x in t) for t in tplar)), (5, False))
 o = yurgiz(12, aks=True)
 teng('aksessuar yoqilsa ham telefon 5 ta', tahlil(o), ([5], True, True))
 ak = [x for x in o if x[2] == 'aksessuar']
