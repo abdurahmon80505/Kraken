@@ -20707,6 +20707,8 @@ async def kanal_karta_endpoint(request):
         nums = [str(n).strip() for n in nums]
         if not all(re.fullmatch(r'[0-9]{1,6}', n) for n in nums):
             return web.json_response({'error': 'Nomer notogri'}, status=400)
+        if data.get('yangila') is True:   # 5423: Store'ga skript yozgan nom / tavsif — xotiradagi eski ro'yxatdan emas, jadvaldan
+            await blok(elon_cache_load)
         natija, xato, otkazildi = await blok(kanal_karta_och, nums, data.get('guruh') is True, data.get('birga') is True)
         return web.json_response({'ok': natija is not None, 'natija': natija or [], 'error': xato, 'otkazildi': otkazildi})
     except Exception as e:
