@@ -2242,7 +2242,12 @@ def belgi_src(elon, joy='kanal'):
 YON_EMOJI = {'mobile': '📱', 'pc': '💻', 'camera': '📷'}
 
 
-def post_oxiri(sahifa, yonalish):
+def _kelsa_bor(elon):
+    """Saytda «Kelsa xabar bering» chiqadigan e'lon: soni 0 bo'lib turgani yoki rang guruhidagi."""
+    return elon_status(elon) == 'active' or bool(guruh_idsi(elon))
+
+
+def post_oxiri(sahifa, yonalish, kelsa=None):
     """(aloqa <p>…</p>, tugma qatorlari) — sahifa: startapp qiymati («elon_307»), yonalish — YON_KANAL kaliti.
     3191: aloqa — 📞 raqam va 📩 admin YOPISHIQ (bitta paragraf, <br/>), alohida qatorda."""
     kanal_nomi, kanal = YON_KANAL[yonalish if yonalish in YON_KANAL else 'mobile']
@@ -2254,7 +2259,9 @@ def post_oxiri(sahifa, yonalish):
     sotib = f'<tg-button type="url" style="success" url="https://t.me/{BOT_USERNAME}?startapp={sahifa}">🛒 Sotib olish</tg-button>'
     boshqa = f'<tg-button type="url" style="primary" url="https://t.me/{BOT_USERNAME}?startapp=bosh">🌐 Saytimiz</tg-button>'
     qator = lambda *t: '<tg-button-row>' + ''.join(t) + '</tg-button-row>'
-    tugmalar = qator(sotib) + qator(boshqa) + qator(
+    if kelsa is not None:   # 6542: qolmagan — sotib olish yo'q
+        sotib = sotib.replace('🛒 Sotib olish', '🔔 Kelsa xabar bering') if kelsa else ''
+    tugmalar = (qator(sotib) if sotib else '') + qator(boshqa) + qator(
         *(f'<tg-button type="url" style="danger" url="https://t.me/{u}">{html_escape(n)}</tg-button>' for n, u in (yon, yangi)))
     return aloqa, tugmalar
 
@@ -2341,6 +2348,9 @@ def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=Fals
     narx = f'{e("money")} Narxi / Цена: {narx}'
     soni = soni_qatori(elon)
     narx_blok = f'<ul><li><b>{narx}</b></li></ul>' + (f'<p>{soni}</p>' if soni else '')
+    qm = _qm(elon, joy)
+    if qm:
+        narx_blok = '<p><b>Qolmadi / Нет в наличии</b></p>'
 
     # v4: uz va ru jadvallari orasida chiziq (<hr/>) va sarlavha — foydalanuvchi:
     #     «o'zbekcha tugashi bilan ruscha boshlangan, 6-bo'limdek bo'lib ketgan»
@@ -2354,7 +2364,8 @@ def build_rich_html(elon, models_by_id, premium=True, rasm_src=None, kollaj=Fals
     # v4: RASM TEPADA, matn pastda — kanaldagi eski postga yaqin (foydalanuvchi so'radi);
     #     holati ikki tilda IKKI qator (bitta qatorga qo'shilgani «xunuk» edi)
     # ALOQA (2026-10-07): kanal — e'lon yuborilgan yo'nalishniki (Mobile → «Nuqta tech · Mobile» @nuqta_tech_mobile, …)
-    aloqa, tugmalar = post_oxiri(f'elon_{num}', yonalish if yonalish in YON_KANAL else post_yonalish(elon, models_by_id))
+    aloqa, tugmalar = post_oxiri(f'elon_{num}', yonalish if yonalish in YON_KANAL else post_yonalish(elon, models_by_id),
+                                  _kelsa_bor(elon) if qm else None)
     # v5: bloklar orasida BO'SH JOY (Telegram rich'da paragraflar orasiga margin qo'ymaydi —
     #     bo'sh paragraf \u00a0 bilan). Holati + narx BITTA blok. Foydalanuvchi ko'rsatdi:
     #     xarakteristika / bo'sh / holati·holati·narx / bo'sh / tugma
@@ -2780,7 +2791,7 @@ def tugadi_matni(elon):
 
 def muhr_kerak(elon):
     """3421: kanal rasmlariga «SOTILDI» muhri — faqat donalik sotilganda."""
-    return SOTILDI_MUHR and tugadi_matni(elon) == 'SOTILDI'
+    return SOTILDI_MUHR and tugadi_matni(elon) == 'SOTILDI' and not _qm(elon)
 
 
 def sotildi_muhr(url):
@@ -3703,7 +3714,7 @@ def build_toplam_html(items, models_by_id, kollaj=False, birlash=True):
         guruh.setdefault(elon_turi(e, models_by_id), []).append(e)
     turlar = [t for t in TUR_TARTIB if t in guruh]
 
-    narxlar = [n for n in (_narx_son(e) for e in items if elon_status(e) != 'sold') if n]
+    narxlar = [n for n in (_narx_son(e) for e in items if elon_status(e) != 'sold' and not _qm(e)) if n]
     fmt = lambda n: ('%g' % n)
     oraliq = ''
     if narxlar:
@@ -3719,8 +3730,9 @@ def build_toplam_html(items, models_by_id, kollaj=False, birlash=True):
             model = models_by_id.get(str(e.get('specId', '') or ''), {})
             nom = html_escape(elon_nomi(e, model, 'uz'))
             price = html_escape(str(e.get('price', '') or '').replace('.0', ''))
-            if elon_status(e) == 'sold':
-                narx = '<s>' + (price + '$' if price else '') + '</s> ' + ('Qolmadi' if kop_donali(e) else 'Sotildi')
+            if elon_status(e) == 'sold' or _qm(e):
+                narx = '<b>Qolmadi</b>' if _qm(e) else \
+                    '<s>' + (price + '$' if price else '') + '</s> ' + ('Qolmadi' if kop_donali(e) else 'Sotildi')
             else:
                 narx = f"<b>{html_escape(_arenda_narx(e)) or price + '$'}</b>" if price else ''
             qold = soni_qatori(e)
@@ -3737,7 +3749,7 @@ def build_toplam_html(items, models_by_id, kollaj=False, birlash=True):
     # B34: bitta seriya — sarlavhada («Pixel 10 Seriyasi» / «Серия Pixel 10» — jadvaldagi labelUz / labelRu)
     seriya = toplam_seriya(items, models_by_id)
     if not seriya:
-        sarlavha = '📦 Yangi keldi / Новое поступление'
+        sarlavha = '📦 Qolmadi / Нет в наличии' if all(map(_qm, items)) else '📦 Yangi keldi / Новое поступление'
     else:
         uz, ru = seriya[0].replace('Seriyasi', 'seriyasi'), seriya[1]
         if set(turlar) <= {'phone', 'camera'}:
@@ -4537,7 +4549,8 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
     juft = len({elon_turi(e, models) == 'phone' for e in azolar}) > 1   # 3189 (A55): telefon + g'ilof
     if aralash is None:
         aralash = juft
-    faol = [e for e in azolar if elon_status(e) != 'sold']
+    yoq = lambda e: elon_status(e) == 'sold' or _qm(e, joy)   # 6542: soni tugagani ham — «qolmadi»
+    faol = [e for e in azolar if not yoq(e)]
     rasmlar = _guruh_rasmlar(g)
     if not rasmlar and joy == 'tc':   # TashComp guruhi bitta rang guruhidan bo'lsa — Store'dagi guruh rasmi
         gid = {guruh_idsi(e) for e in azolar}
@@ -4579,7 +4592,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
     jadval = next(iter(jadvallar)) if len(jadvallar) == 1 else ''
     spec = f'<details><summary>📋 Texnik xarakteristika / Характеристики</summary>{jadval}</details>' if jadval else ''
 
-    bloklar_n = len([1 for _, a in bolimlar if any(elon_status(e) != 'sold' for e, _ in a)]) if len(bolimlar) > 1 else len(faol)
+    bloklar_n = len([1 for _, a in bolimlar if any(not yoq(e) for e, _ in a)]) if len(bolimlar) > 1 else len(faol)
     pastki = pastki or karta_pastki(joy, [_gnum(e) for e in azolar])
     if pastki not in ('och', 'nom'):
         pastki = 'och' if bloklar_n <= PASTKI_OCH_MAX else 'nom'
@@ -4593,7 +4606,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
     def qator(e, nom, havola):
         """Bitta rang / tovar qatori (nuqtasiz)."""
         nom = html_escape(nom)
-        if elon_status(e) == 'sold':
+        if yoq(e):
             return f'<s>{nom}</s> — qolmadi / нет'
         num, p = _gnum(e), _narx_son(e)
         # 3413: rang guruhida har rangga havola yo'q — mijoz «🛒 Sotib olish» bilan saytda rangni o'zi tanlaydi
@@ -4603,7 +4616,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
 
     qismlar = []
     for b_nom, a in bolimlar:
-        tirik = [e for e, _ in a if elon_status(e) != 'sold']
+        tirik = [e for e, _ in a if not yoq(e)]
         if b_nom:
             royxat = '<br/>'.join('• ' + qator(e, n, True) for e, n in a)
             if pastki == 'och' and tirik:
@@ -4623,7 +4636,7 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
             qismlar.append('<p>' + '<br/>'.join('• ' + qator(e, n, True) for e, n in a) + '</p>')
         else:
             for e, n in a:
-                if elon_status(e) == 'sold' or not (images_of(e) or umumiy):   # sotilgan yoki guruhda umuman rasm yo'q — faqat nomi
+                if yoq(e) or not (images_of(e) or umumiy):   # sotilgan yoki guruhda umuman rasm yo'q — faqat nomi
                     qismlar.append(f'<p>• {qator(e, n, True)}</p>')
                     continue
                 num = _gnum(e)
@@ -4640,7 +4653,8 @@ def guruh_post_qur(g, azolar, models, havolalar=None, aralash=None, joy='kanal',
 
     # 3413: rang guruhi — «Sotib olish» saytda guruhni rang TANLANMAGAN holda ochadi (startapp=guruh_<num>, 13-boshlash.js)
     sahifa = (f'elon_{birinchi}' if aralash else f'guruh_{birinchi}') if birinchi else 'home'
-    aloqa, tugmalar = post_oxiri(sahifa, post_yonalish(azolar[0], models) if azolar else 'mobile')
+    aloqa, tugmalar = post_oxiri(sahifa, post_yonalish(azolar[0], models) if azolar else 'mobile',
+                                 (not aralash or _kelsa_bor(e0)) if not faol and any(_qm(e, joy) for e in azolar) else None)
     return post_shablon(media + bosh + narx + holat + spec + ''.join(qismlar) + mosligi + aloqa + tugmalar, azolar, joy, almash)
 
 
@@ -4739,11 +4753,11 @@ def _guruh_ish(gid, fn, *a):
             guruh_tahrir_fon(gid)
 
 
-def _guruh_yubor(gid, alohida):
+def _guruh_yubor(gid, alohida, qm=False):
     g, azolar, models = guruh_ol(gid, yangila=True)
     if not g:
         return None, 'Guruh topilmadi', ''
-    if not [e for e in azolar if elon_status(e) != 'sold']:
+    if not qm and not [e for e in azolar if elon_status(e) != 'sold']:
         return None, "Guruhda sotuvdagi rang yo'q", ''
     if GURUH_RANG_RASM and not guruh_rasm_bormi(g, azolar):
         return None, _guruh_rasmsiz_xabar(g, azolar, models), ''
@@ -4989,7 +5003,7 @@ def kanal_karta_royxat(nums, guruh=False, birga=False, aynan=False):
             otkazildi.append({'num': int(n), 'sabab': "topilmadi yoki chala / o'chirilgan"})
         elif 'olx' in elon_yonalishlar(e, models):
             otkazildi.append({'num': int(n), 'sabab': "OLX e'loni kanalga chiqmaydi"})
-        elif st == 'sold' and not post:
+        elif st == 'sold' and not post and _arenda_narx(e):   # 6542: qolmagani ham karta ochadi, ijara — yo'q
             otkazildi.append({'num': int(n), 'sabab': 'sotilgan'})
         else:
             gid = guruh_idsi(e)
@@ -5213,7 +5227,7 @@ def navbat_test_xato(navbat):
 def _navbat_yubor(x):
     """Navbatdagi bittasi kanalga. (mid, xato)."""
     if x.get('gid'):
-        r = _guruh_ish(x['gid'], _guruh_yubor, False)
+        r = _guruh_ish(x['gid'], _guruh_yubor, False, bool(x.get('s')))
         return (None, 'guruh posti hozir yuborilmoqda') if r is None else (r[0], r[1])
     elon, _ = elon_cache_get(x['num'])
     if elon and kanal_msg_id(elon):
@@ -5334,6 +5348,8 @@ def _sn_tozala(v):
             y['t'] = int(x['t'])
         if str(x.get('q')).isdigit():
             y['q'] = int(x['q'])
+        if x.get('s'):
+            y['s'] = 1   # 6542: Owner qolmaganini bila turib tanlagan
         out.append(y)
     return out[:SARDOR_NAVBAT_MAX + SARDOR_XATO_MAX + 1]
 
@@ -5383,9 +5399,31 @@ def _sn_guruh(elonlar):
     return gid if gid and gid in (_ELON_CACHE.get('guruhlar') or {}) and not _guruh_qismi(gid, map(_gnum, elonlar)) else ''
 
 
-def _sn_yaroqli(elonlar):
-    """Yuborsa bo'ladi: hammasi sotuvda; rang guruhida sotilgan rang xalaqit bermaydi (postda «qolmadi»)."""
+def _qm_bor(elonlar):
+    """6542: kartada qolmagan (sotilgan / tugagan) e'lon bor."""
+    return any(e and tugadi_matni(e) for e in elonlar)
+
+
+def _qm(elon, joy='kanal'):
+    """6542: «qolmadi» holida Sardordan chiqarilgan post — narxsiz; qayta kelsa post odatdagidek."""
+    qm = ((_TC_JOY['h'] or {}).get('qm') or {}).get('tc' if joy == 'tc' else 'kanal') or {}
+    return str(_gnum(elon)) in qm and bool(tugadi_matni(elon))
+
+
+def _qm_qoy(h, joy, nums, bor):
+    """_tc_qulf ichida: belgini qo'yadi / oladi."""
+    for n in nums:
+        h['qm'][joy].pop(str(n), None)
+        if bor:
+            h['qm'][joy][str(n)] = 1
+
+
+def _sn_yaroqli(elonlar, qm=False):
+    """Yuborsa bo'ladi: hammasi sotuvda; rang guruhida sotilgan rang xalaqit bermaydi (postda «qolmadi»).
+    qm — Owner qolmaganini o'zi tanlagan: sotilgani ham (o'chirilgan, kutilayotgan va ijara — yo'q)."""
     h = [elon_status(e) if e else '' for e in elonlar]
+    if qm and h and set(h) <= {'active', 'sold'} and not any(h[i] == 'sold' and _arenda_narx(e) for i, e in enumerate(elonlar)):
+        return True
     return bool(h) and 'active' in h and (set(h) == {'active'} or (set(h) == {'active', 'sold'} and bool(_sn_guruh(elonlar))))
 
 
@@ -5432,11 +5470,11 @@ def _toplam_qayta(nums):
     return mid, ''
 
 
-def _sn_qayta_yubor(nums, eski):
+def _sn_qayta_yubor(nums, eski, qm=False):
     """Chiqqan karta — yangi post, u chiqqach eskisi o'chadi; yangisi chiqmasa eskisi turadi (6542). (mid, xato).
     Jadvaldagi id navbatga qo'yilgandagidan (eski) boshqa bo'lsa — chiqib bo'lgan, takrorlanmaydi."""
     elonlar, _ = _sn_elonlar(nums)
-    if not _sn_yaroqli(elonlar):
+    if not _sn_yaroqli(elonlar, qm):
         return None, 'endi faol emas'
     bor = _sn_post(nums)
     if bor and int(bor) != int(eski or 0):
@@ -5445,15 +5483,15 @@ def _sn_qayta_yubor(nums, eski):
     if navbat_test_xato([{'gid': gid, 'num': nums[0], 'soni': len(nums)} if gid else {'num': nums[0]}]):
         return None, 'asosiy kanal sozlanmagan (test)'
     if gid:
-        r = _guruh_ish(gid, _guruh_yubor, False)
+        r = _guruh_ish(gid, _guruh_yubor, False, qm)
         return (None, 'guruh posti hozir yuborilmoqda') if r is None else (r[0], r[1])
     return _toplam_qayta(nums) if len(nums) > 1 else kanal_yana_keldi(nums[0], olx=False)
 
 
-def _sn_karta_yubor(nums):
+def _sn_karta_yubor(nums, qm=False):
     """Bitta karta → kanal / guruh. (mid, xato). Kanalda bori qayta yuborilmaydi, o'chirilgani ham."""
     elonlar, models = _sn_elonlar(nums)
-    if not _sn_yaroqli(elonlar):
+    if not _sn_yaroqli(elonlar, qm):
         return None, "endi faol emas"
     karta = karta_top('kanal', nums, yangila=False)
     if not karta:
@@ -5467,7 +5505,7 @@ def _sn_karta_yubor(nums):
             return bor, ''
         if guruh_kanaldan_ochirilganmi(guruh_ol(gid)[0]):
             return None, "kanaldan o'chirilgan — qayta yuborilmaydi"
-        x = {'gid': gid, 'num': nums[0], 'soni': len(nums)}
+        x = {'gid': gid, 'num': nums[0], 'soni': len(nums), 's': qm}
     else:
         if any(kanaldan_ochirilganmi(e) for e in elonlar):
             return None, "kanaldan o'chirilgan — qayta yuborilmaydi"
@@ -5543,6 +5581,8 @@ def _sn_aylan():
             x = None if h.get('kt') else next((x for x in h['kn'] if not x.get('h')), None)
             if x:
                 x['h'], x['t'], h['kw'] = 'y', int(time.time()), [_SN_ID, int(time.time())]
+                qm_eski = dict(h['qm']['kanal'])
+                _qm_qoy(h, 'kanal', x['n'], x.get('s'))
         if not x:
             break
         if not tashco_saqla():   # belgisi saqlanmadi — yuborilmaydi (uzilsa ikki marta ketardi)
@@ -5550,8 +5590,8 @@ def _sn_aylan():
                 x.pop('h', None)
             return
         try:
-            mid, xato = (_429_bilan(_sn_qayta_yubor, x['n'], x['q']) if 'q' in x
-                         else _429_bilan(_sn_karta_yubor, x['n']))
+            mid, xato = (_429_bilan(_sn_qayta_yubor, x['n'], x['q'], bool(x.get('s'))) if 'q' in x
+                         else _429_bilan(_sn_karta_yubor, x['n'], bool(x.get('s'))))
         except Exception as e:
             logger.error(f'sardor navbat: {type(e).__name__}')
             mid, xato = None, f'{type(e).__name__} — kanalda bormi, tekshiring'
@@ -5561,6 +5601,7 @@ def _sn_aylan():
                 h['kn'] = [y for y in h['kn'] if y is not x]
                 ketma = 0
             else:
+                h['qm']['kanal'] = qm_eski   # eski post turibdi — ko'rinishi o'zgarmasin
                 _sn_xato_qoy(x, xato)
                 h['kn'] = _sn_kes(h['kn'])
                 ketma += 1
@@ -5619,15 +5660,15 @@ def _tc_kutadi(h):
     """Sardor navbatida chiqishi mumkin bo'lganlar (o'chirilgan bo'lim kutib turadi, boshqasini to'smaydi)."""
     out = []
     for x in h.get('tn') or []:
-        kalit = '' if x.get('h') else _sn_tc_kalit(x['n'][0])
+        kalit = '' if x.get('h') else _sn_tc_kalit(x['n'][0], bool(x.get('s')))
         if not x.get('h') and (not kalit or _tc_bolim_yoqiq(h, kalit)):
             out.append(x)
     return out
 
 
-def _sn_tc_kalit(num):
+def _sn_tc_kalit(num, qm=False):
     elon, models = elon_cache_get(str(num))
-    if not elon or elon_status(elon) != 'active':
+    if not elon or not (_sn_yaroqli([elon], True) if qm else elon_status(elon) == 'active'):
         return ''
     return _tc_bolim(elon, models) or ''
 
@@ -5658,7 +5699,7 @@ def _tc_kuting(h, ish, xato):
         return False
     s = re.search(r'(?:WAIT_|wait of )(\d+)', str(xato), re.I)
     h['tp']['k'] = int(time.time()) + (min(86400, int(s[1])) + 5 if s else TASHCO_KUTING)
-    h['tn'].insert(0, {'n': ish.get('n') or [int(ish['num'])]})
+    h['tn'].insert(0, {'n': ish.get('n') or [int(ish['num'])], **({'s': 1} if ish.get('s') else {})})
     _tc_toplam_qaytar(h, ish)
     return True
 
@@ -5685,7 +5726,7 @@ def _sn_tc_tick(h):
             any(abs(float(r['t']) - hozir) < oraliq for r in reja.values()):
         return False
     x = kutadi[0]
-    kalit = _sn_tc_kalit(x['n'][0])
+    kalit = _sn_tc_kalit(x['n'][0], bool(x.get('s')))
     if not kalit:
         _sn_xato_qoy(x, "endi faol emas yoki bo'limi yo'q")
         return True
@@ -5695,6 +5736,9 @@ def _sn_tc_tick(h):
     tp['q'] -= 1
     _tc_ish_qoy(h, str(x['n'][0]), kalit, 'sardor')
     h['ish']['n'] = x['n']
+    if x.get('s'):
+        h['ish']['s'] = 1
+    _qm_qoy(h, 'tc', x['n'], x.get('s'))
     return True
 
 
@@ -5770,7 +5814,7 @@ def _tc_aks_tick(h):
 def _sn_tc_tekshir(h, nums):
     """'' — TashComp navbatiga qo'ysa bo'ladi."""
     n = str(nums[0])
-    kalit = _sn_tc_kalit(n)
+    kalit = _sn_tc_kalit(n, True)
     if not kalit:
         return "faol emas yoki bo'limi yo'q"
     if not _tc_bolim_yoqiq(h, kalit):
@@ -5793,7 +5837,7 @@ def _sn_kanal_tekshir(h, nums):
     if any(x.get('h') == 'y' and set(x['n']) & set(nums) for x in h['kn']):
         return 'hozir ketyapti'
     elonlar, _ = _sn_elonlar(nums)
-    if not _sn_yaroqli(elonlar):
+    if not _sn_yaroqli(elonlar, True):
         return 'faol emas'
     return 'allaqachon chiqqan' if _sn_post(nums) else ''
 
@@ -5845,7 +5889,7 @@ YON_NOM_6519 = {'mobile': 'Telefonlar', 'pc': 'PC', 'camera': 'Kamera'}
 
 
 def _sn_bolim(joy, num):
-    return _sn_tc_kalit(num) if joy == 'tc' else _kanal_bolim(num)[0]
+    return _sn_tc_kalit(num, True) if joy == 'tc' else _kanal_bolim(num)[0]
 
 
 def _navbat_tartibla(h, joy, bolim):
@@ -5857,11 +5901,12 @@ def _navbat_tartibla(h, joy, bolim):
 
 
 def _sn_kartalar(joy):
-    """[(nums, karta qatori)] — sotuvda a'zosi bor kartalar."""
+    """[(nums, vakil, karta qatori)] — vakil: avval sotuvdagisi, 6542: bo'lmasa qolmagani (o'chirilgani va ijara — yo'q)."""
     out = []
     for x in _KARTALAR[joy]['r']:
         nums = [int(n) for n in x['num'] if str(n).isdigit()] if isinstance(x.get('num'), list) else sorted(_karta_num(x))
-        tirik = [n for n in nums if (lambda e: e and elon_status(e) == 'active')(elon_cache_get(str(n))[0])]
+        tirik = [n for n in nums if _sn_yaroqli([elon_cache_get(str(n))[0]], True)]
+        tirik.sort(key=lambda n: elon_status(elon_cache_get(str(n))[0]) != 'active')
         if tirik:
             out.append((nums, tirik[0], x))
     return out
@@ -5887,7 +5932,7 @@ def sardor_royxat(joy):
     kartalar, nomlar = [], dict(TASHCO_NOM) if joy == 'tc' else {}
     for nums, vakil, x in _sn_kartalar(joy):
         if joy == 'tc':
-            b, almashadi = _sn_tc_kalit(vakil), True
+            b, almashadi = _sn_tc_kalit(vakil, True), True
         else:
             b, nom, almashadi = _kanal_bolim(vakil)
             nomlar[b] = nom
@@ -5909,6 +5954,7 @@ def sardor_royxat(joy):
                 'pastki': next((h['pk'][joy][str(n)] for n in nums if str(n) in h['pk'][joy]), ''),
                 'rasmturi': next((h['rt'][joy][str(n)] for n in nums if str(n) in h['rt'][joy]), ''),
                 'holat': _sn_holati(h, joy, nums, x), 'oxirgi': oxirgi,
+                **({'qolmadi': True} if tugadi_matni(elon) else {}),
                 'qayta': oxirgi + _tc_qayta_s(h, b) if joy == 'tc' and oxirgi and aylanadi else 0}))
     tartib = list(nomlar)
     out.sort(key=lambda y: (tartib.index(y[1]['b']) if y[1]['b'] in tartib else len(tartib), y[0]))
@@ -6089,7 +6135,7 @@ def sardor_yubor(joy, kartalar, qayta=False):
                 xato = 'navbat to‘la'
             else:
                 xato = tekshir(h, nums)
-            y = {'n': nums}
+            y = {'n': nums, **({'s': 1} if _qm_bor(_sn_elonlar(nums)[0]) else {})}
             if qayta and joy != 'tc' and xato in ('', 'allaqachon chiqqan') and _sn_qayta_mumkin(nums):   # 6542
                 y['q'], xato = int(_sn_post(nums) or 0), ''   # 0 — posti yo'q (qo'lda o'chirilgan) yoki faqat bir qismida
             if qayta and joy == 'tc' and xato in ('allaqachon chiqqan', 'yaqinda chiqqan'):   # 6310: Owner o'zi qayta bosdi
@@ -10883,7 +10929,7 @@ def _tc_sukut():
             'kn': [], 'tn': [], 'kt': 0, 'kw': [],   # 4909: Sardor sayti navbati (kanal / TashComp)
             # 6519: karta tartibi {joy: {bo'lim: [num]}}, qo'lda bo'lim {joy: {num: kalit}}, posti pastki qismi {joy: {num: och|nom}},
             #   necha kunda qayta, ikki post orasi (daqiqa), aksessuar o'zi chiqishi (y — yoqilgan, n — kuniga)
-            'v': 2, 'tr': {'tc': {}, 'kanal': {}}, 'bo': {'tc': {}, 'kanal': {}}, 'pk': {'tc': {}, 'kanal': {}}, 'rt': {'tc': {}, 'kanal': {}},
+            'v': 2, 'tr': {'tc': {}, 'kanal': {}}, 'bo': {'tc': {}, 'kanal': {}}, 'pk': {'tc': {}, 'kanal': {}}, 'rt': {'tc': {}, 'kanal': {}}, 'qm': {'tc': {}, 'kanal': {}},
             'q': dict(TASHCO_QAYTA), 'or': TASHCO_ORALIQ_SUKUT, 'ak': {'y': 0, 'n': 13, 'd': '', 's': 0},
             # 6318: to'plam — n, s sozlama; q — boshlanganidan qolgani, b — boshlangan vaqti, k — shu vaqtgacha kutiladi
             'tp': {**TASHCO_TOPLAM, 'q': 0, 'b': 0, 'k': 0},
@@ -10905,6 +10951,7 @@ def _tc_tozala_6519(s, h):
                         if str(n).isdigit() and b and (joy != 'tc' or b in TASHCO_NOM)}
         s['pk'][joy] = {str(n): v for n, v in lug(lug(h.get('pk')).get(joy)).items() if str(n).isdigit() and v in ('och', 'nom')}
         s['rt'][joy] = {str(n): v for n, v in lug(lug(h.get('rt')).get(joy)).items() if str(n).isdigit() and v in RASM_TURLARI}
+        s['qm'][joy] = {str(n): 1 for n, v in lug(lug(h.get('qm')).get(joy)).items() if str(n).isdigit() and v}
     for k in s['q']:
         v = lug(h.get('q')).get(k)
         if isinstance(v, int) and 1 <= v <= TASHCO_QAYTA_MAX:
@@ -11361,7 +11408,7 @@ def _tc_ish_eskir(h):
     else:
         _TC_JOY['izoh'] = f"⚠️ №{ish['num']}: Jasur 1 soatda olmadi — kompyuter yoqiqmi?"
         if ish.get('sabab') == 'sardor':
-            h['tn'].insert(0, {'n': ish.get('n') or [int(ish['num'])]})   # 4909: yuborilmagan — navbat boshiga qaytadi
+            h['tn'].insert(0, {'n': ish.get('n') or [int(ish['num'])], **({'s': 1} if ish.get('s') else {})})   # 4909: yuborilmagan — navbat boshiga qaytadi
             _tc_toplam_qaytar(h, ish)
         elif ish.get('sabab') == 'aylanma':   # #4250: kompyuter o'chiq edi — shu e'lon boshga qaytadi
             ay = h['ay']
@@ -11910,7 +11957,7 @@ def _tc_ish_azolar(ish):
     azo = []
     for n in dict.fromkeys(str(n) for n in ish.get('n') or []):
         e = elon_cache_get(n)[0]
-        if e and elon_status(e) == 'active':
+        if e and (elon_status(e) == 'active' or ish.get('s') and _sn_yaroqli([e], True)):
             azo.append(n)
     return azo if len(azo) > 1 else []
 
@@ -12044,7 +12091,7 @@ def tashco_ish_ber():
         return {'ok': True, 'ish': None}
     num, kalit = str(ish['num']), ish['k']
     elon, models = elon_cache_get(num)
-    if not elon or elon_status(elon) != 'active':
+    if not elon or not (elon_status(elon) == 'active' or ish.get('s') and _sn_yaroqli([elon], True)):
         with _tc_qulf:
             _sn_tc_xato(h, ish, "endi faol emas")   # 4909
             _tc_toplam_qaytar(h, ish)
