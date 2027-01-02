@@ -3355,7 +3355,7 @@ def kanal_ochir(num):
     return natija, xato
 
 
-def kanal_yana_keldi(num, yonalish=None):
+def kanal_yana_keldi(num, yonalish=None, olx=True):
     """«Yana keldi» / qayta yuborish: yangi post yuboriladi, yangi id yoziladi, KEYIN eskisi o'chadi (A14 qarori 2026-09-18).
     BUGUN251: avval yangisi — yangisi ketmasa eskisi kanalda qoladi. Eski post o'chmasa (48 soatdan eski / boshqa bot
     yuborgan) — bot uni tahrirlamaydi, adminga «eski postni qo'lda o'chiring» + havola (foydalanuvchi javobi 1B, 2026-10-17)."""
@@ -3366,7 +3366,7 @@ def kanal_yana_keldi(num, yonalish=None):
     postlar = kanal_postlar(elon)   # MS3.1: hamma kanaldagisi
     toplamlar = [(c, m) for y, c, m in postlar if post_toplammi(elon, models, y, c, m)]
     eskilar = [p for p in postlar if (p[1], p[2]) not in toplamlar]
-    yangi, xato = kanal_post(num, yonalish or (_POST_YON.get(int(mid)) if mid else None))
+    yangi, xato = kanal_post(num, yonalish or (_POST_YON.get(int(mid)) if mid else None), olx)
     if yangi:
         for chat, m in toplamlar:
             toplam_tahrir(m, chat)   # BUGUN31: eski to'plamdan chiqdi (id endi yangi post'niki) — to'plam qayta yasaladi
@@ -5399,42 +5399,55 @@ def _sn_post(nums):
     return idlar[0] if idlar and all(idlar) else None
 
 
-# 6503 (Owner #4047, 2026-12-23): yangi yil chegirmasi — kanalda posti bor telefonlar ham yangi narx bilan qayta chiqadi.
-# Bir martalik: faqat shu raqamlar, faqat 2026-12-31 gacha. Eski posti o'chirilmaydi. `q` — navbatga qo'yilgandagi eski id.
-SARDOR_QAYTA = frozenset((153, 167, 210, 212, 223, 240, 249, 250, 299, 301, 304, 305, 306, 307, 310, 311, 312, 314, 315,
-                          331, 333, 334, 337, 338, 339))
-
-
-# 6310 (Owner 2026-12-29): PC va kamera kanalga boshidan chiqariladi — shu e'lonlarning eski posti turibdi, muddatsiz qayta chiqadi
+# 6310 (Owner 2026-12-29): PC va kameraning eski posti — shu e'lonlar chiqqan bo'lsa ham birlashtiriladi
 SARDOR_ESKI = frozenset((256, 325, 2008, 6000, 6002, 6004, 6009, 6010, 6012, 6014, 6016, 6017))
 
 
-def _yangi_yil_oldi():
-    from datetime import datetime, timezone, timedelta
-    return datetime.now(timezone(timedelta(hours=5))).strftime('%Y-%m-%d') <= '2026-12-31'
-
-
 def _sn_qayta_mumkin(nums):
-    if any(n in SARDOR_ESKI for n in nums):   # aralash guruhda qolganlarining posti bo'lmasligi shart
-        return all(n in SARDOR_ESKI or not kanal_msg_id(elon_cache_get(str(n))[0]) for n in nums)
-    return len(nums) == 1 and nums[0] in SARDOR_QAYTA and _yangi_yil_oldi()
+    """6542 (Owner #5607): kanalga chiqqan har qanday karta qayta chiqadi — faqat Owner o'zi bossa."""
+    elonlar, _ = _sn_elonlar(nums)
+    gid = _sn_guruh(elonlar)
+    g = guruh_ol(gid)[0] if gid else None
+    if g and (guruh_kanal_oqi(g).get('m') or guruh_kanaldan_ochirilganmi(g)):
+        return True
+    return any(e and (kanal_msg_id(e) or kanaldan_ochirilganmi(e)) for e in elonlar)
 
 
-def _sn_qayta_yubor(num, eski, nums=()):
-    """Posti bor telefon — yangi post. (mid, xato). Jadvaldagi id o'zgargan bo'lsa — chiqib bo'lgan, takrorlanmaydi."""
-    elon, _ = elon_cache_get(str(num))
-    if not elon or elon_status(elon) != 'active':
+def _toplam_qayta(nums):
+    """Bir necha e'lonli karta — yangi post; u chiqqach eskilari o'chadi, boshqa e'loni ham bor eski post qayta yasaladi."""
+    if any(_guruh_postlimi(e) for e in _sn_elonlar(nums)[0]):
+        return None, 'bir qismi guruh postida'
+    eskilar = list(dict.fromkeys((c, m) for e in _sn_elonlar(nums)[0] for _, c, m in kanal_postlar(e)))
+    mid, xato = kanal_toplam([str(n) for n in nums], birga=True, qayta=True)[:2]
+    if not mid:
+        return None, xato
+    ochir = []
+    for c, m in eskilar:
+        if _mid_elonlar(m, hammasi=True, chat=c)[0]:
+            toplam_tahrir(m, c)
+        else:
+            ochir.append((None, c, m))
+    if ochir:
+        _eski_ochir(ochir, f"№{', №'.join(map(str, nums))}")
+    return mid, ''
+
+
+def _sn_qayta_yubor(nums, eski):
+    """Chiqqan karta — yangi post, u chiqqach eskisi o'chadi; yangisi chiqmasa eskisi turadi (6542). (mid, xato).
+    Jadvaldagi id navbatga qo'yilgandagidan (eski) boshqa bo'lsa — chiqib bo'lgan, takrorlanmaydi."""
+    elonlar, _ = _sn_elonlar(nums)
+    if not _sn_yaroqli(elonlar):
         return None, 'endi faol emas'
-    bor = kanal_msg_id(elon)
-    if bor and int(bor) != int(eski):
+    bor = _sn_post(nums)
+    if bor and int(bor) != int(eski or 0):
         return bor, ''
-    if navbat_test_xato([{'num': num}]):
+    gid = _sn_guruh(elonlar)
+    if navbat_test_xato([{'gid': gid, 'num': nums[0], 'soni': len(nums)} if gid else {'num': nums[0]}]):
         return None, 'asosiy kanal sozlanmagan (test)'
-    if len(nums) > 1:
-        if not _sn_yaroqli(_sn_elonlar(nums)[0]):
-            return None, 'endi faol emas'
-        return kanal_toplam([str(n) for n in nums], birga=True, qayta=True)[:2]
-    return kanal_post(num, None, False)
+    if gid:
+        r = _guruh_ish(gid, _guruh_yubor, False)
+        return (None, 'guruh posti hozir yuborilmoqda') if r is None else (r[0], r[1])
+    return _toplam_qayta(nums) if len(nums) > 1 else kanal_yana_keldi(nums[0], olx=False)
 
 
 def _sn_karta_yubor(nums):
@@ -5537,7 +5550,7 @@ def _sn_aylan():
                 x.pop('h', None)
             return
         try:
-            mid, xato = (_429_bilan(_sn_qayta_yubor, x['n'][0], x['q'], x['n']) if 'q' in x
+            mid, xato = (_429_bilan(_sn_qayta_yubor, x['n'], x['q']) if 'q' in x
                          else _429_bilan(_sn_karta_yubor, x['n']))
         except Exception as e:
             logger.error(f'sardor navbat: {type(e).__name__}')
@@ -6077,10 +6090,8 @@ def sardor_yubor(joy, kartalar, qayta=False):
             else:
                 xato = tekshir(h, nums)
             y = {'n': nums}
-            if qayta and joy != 'tc' and xato in ('', 'allaqachon chiqqan') and _sn_qayta_mumkin(nums):   # 6503
-                elon, _ = elon_cache_get(str(nums[0]))
-                eski_id = kanal_msg_id(elon) if elon else None
-                y['q'], xato = int(eski_id or 0), ''   # 0 — posti ham, kartasi ham yo'q edi
+            if qayta and joy != 'tc' and xato in ('', 'allaqachon chiqqan') and _sn_qayta_mumkin(nums):   # 6542
+                y['q'], xato = int(_sn_post(nums) or 0), ''   # 0 — posti yo'q (qo'lda o'chirilgan) yoki faqat bir qismida
             if qayta and joy == 'tc' and xato in ('allaqachon chiqqan', 'yaqinda chiqqan'):   # 6310: Owner o'zi qayta bosdi
                 xato = ''
             natija.append({'num': nums, 'xato': xato})
