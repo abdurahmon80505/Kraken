@@ -1391,11 +1391,57 @@ def elon_cache_load():
         if isinstance(m, dict) and m.get('id'):
             md[str(m['id'])] = m
     with _elon_cache_lock:
+        oldingi = _ELON_CACHE['by_num']
         _ELON_CACHE['by_num'] = by_num
         _ELON_CACHE['models'] = md
         _ELON_CACHE['time'] = time.time()
     logger.info(f'elon_cache: {len(by_num)} elon, {len(md)} model')
+    # 6540: narx jadvalda o'zgargan, xabari esa kelmagan — kanal posti ham yangilanadi (faqat oldingi nusxadan farqi)
+    farq = [(oldingi[n], e) for n, e in by_num.items() if n in oldingi and not narx_birxil(oldingi[n], e) and kanal_msg_id(e)]
+    if farq:
+        _fonda(narx_kanal_ish, farq)
     return True
+
+
+def narx_birxil(a, b):
+    """6540: ikki nusxada narx va eski narx bir xilmi («69», 69 va «69.0» — bir xil)."""
+    def son(v):
+        v = str('' if v is None else v).strip()
+        try:
+            return float(v.replace(',', '.'))
+        except ValueError:
+            return v
+    return all(son((a or {}).get(k)) == son((b or {}).get(k)) for k in ('price', 'oldPrice'))
+
+
+def narx_kanal_ish(juftlar):
+    """6540: narxi o'zgargan e'lonlar posti — ketma-ket, saytdan saqlangandagi yo'lning o'zi (faqat tahrir)."""
+    for eski, yangi in juftlar:
+        kanal_sinxron(eski, yangi)
+
+
+def narx_kanal_qabul(narxlar, qayta=False):
+    """6540: Store serveri yuborgan [{num, price, oldPrice}] → xotira va kanal posti. Xotirada shu narx turgan bo'lsa — tegilmaydi
+    (post allaqachon yangilangan); qayta — oldingi xabar yetmagan, bot orada qayta yurgan bo'lishi mumkin: har holda tahrir."""
+    if not _ELON_CACHE['time']:
+        qayta = True
+        if not elon_cache_load():
+            return 0
+    juftlar = []
+    for x in narxlar:
+        num = str(x['num'])
+        with _elon_cache_lock:
+            eski = _ELON_CACHE['by_num'].get(num)
+        if not eski:
+            continue
+        yangi = dict(eski, **{k: x[k] for k in ('price', 'oldPrice') if k in x})
+        if narx_birxil(eski, yangi) and not qayta:
+            continue
+        elon_cache_put(yangi)
+        if kanal_msg_id(yangi):
+            juftlar.append((eski, yangi))
+    narx_kanal_ish(juftlar)
+    return len(juftlar)
 
 
 def elon_cache_get(num):
@@ -13642,6 +13688,25 @@ async def sotuv_kanal_endpoint(request):
     return web.json_response({'ok': True, 'nums': nums})
 
 
+async def narx_kanal_endpoint(request):
+    """6540: narx jadvalda qo'lda yoki Store serveri orqali o'zgardi (OmborBog.gs botNarxKanal) → kanal posti. Faqat API_KEY."""
+    data = await _json_tana(request)
+    if data is None:
+        return web.json_response({'error': 'tana'}, status=400)
+    import hmac
+    kalit = str(data.get('key') or '')
+    if not (API_KEY and kalit and hmac.compare_digest(kalit.encode(), API_KEY.encode())):
+        return web.json_response({'error': 'Ruxsat yoq'}, status=401)
+    narxlar = []
+    for x in (data.get('narxlar') if isinstance(data.get('narxlar'), list) else [])[:300]:
+        if isinstance(x, dict) and re.fullmatch(r'[1-9]\d{0,5}', str(x.get('num') or '')):
+            narxlar.append({k: str(x[k] if x[k] is not None else '')[:20] for k in ('num', 'price', 'oldPrice') if k in x})
+    if not narxlar:
+        return web.json_response({'ok': False, 'msg': 'narxlar'})
+    _fonda(narx_kanal_qabul, narxlar, data.get('qayta') is True)
+    return web.json_response({'ok': True, 'soni': len(narxlar)})
+
+
 async def reroll_notify_endpoint(request):
     """Reroll qilinganda: eski g'olib (A), yangi g'olib (B), kanal (C) xabarlari.
     🔴 BUGUN108: faqat admin (Telegram initData yoki API_KEY) — ilgari ochiq edi (istalgan odamga bot nomidan xabar);
@@ -21197,6 +21262,7 @@ async def main():
     app.router.add_post('/notify', notify_endpoint)
     app.router.add_post('/konkurs_started', konkurs_started_endpoint)
     app.router.add_post('/reroll_notify', reroll_notify_endpoint)
+    app.router.add_post('/narx_kanal', narx_kanal_endpoint)   # 6540: jadvaldagi narx → kanal posti (API_KEY)
     app.router.add_post('/sotuv_kanal', sotuv_kanal_endpoint)   # 4817: Ombor sotuvi → kanal posti «sotildi» (API_KEY)
     app.router.add_post('/publish', publish_endpoint)
     app.router.add_post('/label', label_endpoint)
