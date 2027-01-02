@@ -10645,7 +10645,9 @@ def nt_model_top(matn, son=None, models=None):
         b[0] <= a[0] and a[1] <= b[1] and b[1] - b[0] > a[1] - a[0] for b in topildi)]
     if not qoldi:
         return None
-    k = min(qoldi, key=lambda a: (a[0], a[0] - a[1]))[2]
+    # #5588: avval telefon / kamera — «Pixel 11» posti «Pixel 11 uchun» g'ilofini emas, sotuvdagi Pixel 11 Pro'ni oladi
+    asosiy = [a for a in qoldi if elon_turi({'specId': a[2]}, models) in AVTO_POST_TURLAR]
+    k = min(asosiy or qoldi, key=lambda a: (a[0], a[0] - a[1]))[2]
     return k, model_display_name(models[k], 'uz'), son[k]
 
 
@@ -10657,9 +10659,10 @@ def nt_sotuvda_url(model_id):
     return f'https://t.me/{BOT_USERNAME}?startapp=m_{k}__src_{NT_SRC}'
 
 
-def nt_tugma(model_id, nom, n):
-    """Kanal posti tagidagi URL tugma (uz + ru)."""
-    return {'text': f'🛒 Sotuvda — {nom} ({n} ta) / В продаже ({n} шт.)', 'url': nt_sotuvda_url(model_id)}
+def nt_tugma(model_id, nom):
+    """Kanal posti tagidagi URL tugma: «🛒 Pixel 11 Pro — sotuvda bor» (#5588: qisqa, sonsiz, brendsiz)."""
+    qisqa = re.sub(r'^Google\s+(?=Pixel)', '', str(nom or '').strip())
+    return {'text': f'🛒 {qisqa} — sotuvda bor', 'url': nt_sotuvda_url(model_id)}
 
 
 def nt_huquq(majbur=False):
@@ -10713,7 +10716,7 @@ def nt_post_keldi(post):
     top = nt_model_top(post.get('text') or post.get('caption') or '')
     if not top or not nt_sotuvda_url(top[0]):
         return None
-    k, nom, n = top
+    k, nom, _ = top
     ok_data = f'nts:ok:{cid}:{pid}:{k}'
     if len(ok_data.encode()) > 64:
         return None
@@ -10721,7 +10724,7 @@ def nt_post_keldi(post):
     while len(_NT_TAKLIF) > _NT_TAKLIF_MAX:
         _NT_TAKLIF.pop(next(iter(_NT_TAKLIF)))
     havola = f"https://t.me/{chat['username']}/{pid}" if chat.get('username') else ''
-    matn = (f"📰 Nuqta tech posti: <b>{html_escape(nom)}</b> — tagiga \"🛒 Sotuvda ({n} ta)\" tugmasini qo'shaymi?"
+    matn = (f"📰 Nuqta tech posti tagiga shu tugmani qo'shaymi?\n<b>{html_escape(nt_tugma(k, nom)['text'])}</b>"
             + (f'\n<a href="{havola}">Postni ochish</a>' if havola else ''))
     if nt_huquq() is False:
         matn += '\n\n⚠️ ' + html_escape(f"Botda bu kanalda tahrirlash huquqi yo'q — ✅ ishlamaydi. "
@@ -10756,7 +10759,7 @@ def nt_tugma_bosildi(admin_chat, xabar_id, data):
         eski = (_NT_TAKLIF.get((cid, pid)) or {}).get('markup') or {}
         qatorlar = [q for q in (eski.get('inline_keyboard') or []) if isinstance(q, list)
                     and not any(str((t or {}).get('url', '')).endswith(f'__src_{NT_SRC}') for t in q)]
-        qatorlar.append([nt_tugma(k, model_display_name(models[k], 'uz'), son[k])])
+        qatorlar.append([nt_tugma(k, model_display_name(models[k], 'uz'))])
         try:
             j = req.post(f'{TG_API}/editMessageReplyMarkup', json={
                 'chat_id': cid, 'message_id': pid, 'reply_markup': {'inline_keyboard': qatorlar}}, timeout=10).json()

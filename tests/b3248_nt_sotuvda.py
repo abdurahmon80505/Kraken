@@ -151,15 +151,15 @@ u = bot.nt_sotuvda_url('p10p')
 sinov('URL: Store Mini App, model filtri + src=nt', u == f'https://t.me/{bot.BOT_USERNAME}?startapp=m_p10p__src_nt', u)
 sinov('startapp ≤ 64 belgi, faqat ruxsat etilgan belgilar', len(u.split('startapp=')[1]) <= 64)
 sinov('xavfli id — None', bot.nt_sotuvda_url('a b') is None and bot.nt_sotuvda_url('x/y') is None and bot.nt_sotuvda_url('') is None)
-t = bot.nt_tugma('p10p', 'Google Pixel 10 Pro', 2)
-sinov('tugma matni: «🛒 Sotuvda — <model> (N ta)» + ruscha', t['text'] == '🛒 Sotuvda — Google Pixel 10 Pro (2 ta) / В продаже (2 шт.)', t)
+t = bot.nt_tugma('p10p', 'Google Pixel 10 Pro')
+sinov('tugma matni: «🛒 <model> — sotuvda bor»', t['text'] == '🛒 Pixel 10 Pro — sotuvda bor', t)
 
 print('— 1) model bor: adminga taklif, kanal posti tegilmaydi')
 yangila({'update_id': 1, 'channel_post': post('🔥 Google Pixel 10 Pro — yangi partiya')})
 tk = takliflar()
 sinov('📢 Postlar mavzusiga bitta xabar', len(tk) == 1 and tk[0]['chat_id'] == bot.GURUH['id'], repr(SOROV)[:300])
-sinov('matn: «Nuqta tech posti: <model> — tagiga "🛒 Sotuvda (N ta)" tugmasini qo\'shaymi?»',
-      tk and 'Nuqta tech posti: <b>Google Pixel 10 Pro</b> — tagiga "🛒 Sotuvda (2 ta)" tugmasini qo\'shaymi?' in tk[0]['text'], tk and tk[0]['text'])
+sinov('matn: taklifda tugmaning o\'zi ko\'rinadi',
+      tk and '<b>🛒 Pixel 10 Pro — sotuvda bor</b>' in tk[0]['text'], tk and tk[0]['text'])
 kb = tk[0]['reply_markup']['inline_keyboard'] if tk else []
 sinov('tugmalar [✅ Qo\'sh] [✖ Kerak emas]', kb and [b['text'] for b in kb[0]] == ["✅ Qo'sh", '✖ Kerak emas'], kb)
 sinov('callback ≤ 64 bayt', kb and all(len(b['callback_data'].encode()) <= 64 for b in kb[0]))
@@ -188,8 +188,8 @@ kt = kanal_tahrir()
 sinov('kanal postiga (501) bitta tahrir — editMessageReplyMarkup (matn emas)', len(kt) == 1 and kt[0]['message_id'] == 501
       and not [u for u, d in SOROV if u in ('editMessageText', 'editMessageCaption')], repr(SOROV)[:300])
 tg = kt[0]['reply_markup']['inline_keyboard'] if kt else []
-sinov('URL tugma «🛒 Sotuvda — Google Pixel 10 Pro (2 ta) / В продаже (2 шт.)»', tg == [[{
-    'text': '🛒 Sotuvda — Google Pixel 10 Pro (2 ta) / В продаже (2 шт.)',
+sinov('URL tugma «🛒 Pixel 10 Pro — sotuvda bor»', tg == [[{
+    'text': '🛒 Pixel 10 Pro — sotuvda bor',
     'url': f'https://t.me/{bot.BOT_USERNAME}?startapp=m_p10p__src_nt'}]], tg)
 sinov('admin xabari — «✅ Qo\'shildi (2 ta)»', any(d.get('chat_id') == bot.GURUH['id'] and "Qo'shildi (2 ta)" in json.dumps(d, ensure_ascii=False)
                                                    for u, d in SOROV if u == 'editMessageReplyMarkup'))
@@ -202,7 +202,7 @@ sinov('rasm izohi (caption) dan ham topiladi', len(takliflar()) == 1)
 bot._ELON_CACHE['by_num']['7'] = {'num': 7, 'specId': 'p10p', 'status': 'active'}
 bos(f'nts:ok:{KANAL}:503:p10p')
 tg = (kanal_tahrir() or [{}])[0].get('reply_markup', {}).get('inline_keyboard', [])
-sinov('eski tugma joyida + «🛒 Sotuvda (3 ta)» oxirida', len(tg) == 2 and tg[0] == asl['inline_keyboard'][0] and '(3 ta)' in tg[1][0]['text'], tg)
+sinov('eski tugma joyida + «🛒 … — sotuvda bor» oxirida', len(tg) == 2 and tg[0] == asl['inline_keyboard'][0] and 'sotuvda bor' in tg[1][0]['text'], tg)
 del bot._ELON_CACHE['by_num']['7']
 
 print('— sotuvdan chiqib ketgan model')
