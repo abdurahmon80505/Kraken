@@ -5350,13 +5350,15 @@ def _sn_tozala(v):
             y['q'] = int(x['q'])
         if x.get('s'):
             y['s'] = 1   # 6542: Owner qolmaganini bila turib tanlagan
+        if x.get('u'):
+            y['u'] = 1   # 6542: umumiy post
         out.append(y)
     return out[:SARDOR_NAVBAT_MAX + SARDOR_XATO_MAX + 1]
 
 
 def _sn_royxat(v):
     return [{'num': x['n'], 'holat': {'y': 'ketyapti', 'x': 'xato'}.get(x.get('h'), 'kutadi'), 'xato': x.get('x', ''),
-             'ts': x.get('t', 0)} for x in v]
+             'ts': x.get('t', 0), **({'umumiy': 1} if x.get('u') else {})} for x in v]
 
 
 def _sn_xato_qoy(x, sabab):
@@ -5537,7 +5539,7 @@ def _sn_qayta_oqi():
         return False
     with _tc_qulf:
         h = _TC_JOY['h']
-        h['kn'], h['kt'], h['kw'] = yangi['kn'], yangi['kt'], yangi['kw']
+        h['kn'], h['kt'], h['kw'], h['um'] = yangi['kn'], yangi['kt'], yangi['kw'], yangi['um']
     return True
 
 
@@ -5563,15 +5565,17 @@ def _sn_aylan():
     with _tc_qulf:
         h = _TC_JOY['h']
         for x in [x for x in h['kn'] if x.get('h') == 'y']:   # uzilganda ketayotgani
-            m = _sn_post(x['n'])
+            m = (_um_top(h, x['n']) or {}).get('m') if x.get('u') else _sn_post(x['n'])
             if m and int(m) != int(x.get('q') or 0):
                 h['kn'].remove(x)
-                chiqqan.append({'num': x['n'], 'post': str(m)})
+                if not x.get('u'):
+                    chiqqan.append({'num': x['n'], 'post': str(m)})
             else:
                 _sn_xato_qoy(x, 'yuborilayotganda uzildi — kanalda bormi, tekshiring')
+                h['kt'] = 1   # 6542: tartib buzilmasin — Owner «Davom» bosadi
     if chiqqan:
         karta_belgila('kanal', chiqqan)
-    ketma, birinchi = 0, True
+    birinchi = True
     while True:
         if not birinchi:
             _uxla(OMMAVIY_ORALIQ_S)
@@ -5582,7 +5586,8 @@ def _sn_aylan():
             if x:
                 x['h'], x['t'], h['kw'] = 'y', int(time.time()), [_SN_ID, int(time.time())]
                 qm_eski = dict(h['qm']['kanal'])
-                _qm_qoy(h, 'kanal', x['n'], x.get('s'))
+                if not x.get('u'):
+                    _qm_qoy(h, 'kanal', x['n'], x.get('s'))
         if not x:
             break
         if not tashco_saqla():   # belgisi saqlanmadi — yuborilmaydi (uzilsa ikki marta ketardi)
@@ -5590,7 +5595,8 @@ def _sn_aylan():
                 x.pop('h', None)
             return
         try:
-            mid, xato = (_429_bilan(_sn_qayta_yubor, x['n'], x['q'], bool(x.get('s'))) if 'q' in x
+            mid, xato = (_429_bilan(_um_yubor, x['n'], x.get('q')) if x.get('u')
+                         else _429_bilan(_sn_qayta_yubor, x['n'], x['q'], bool(x.get('s'))) if 'q' in x
                          else _429_bilan(_sn_karta_yubor, x['n'], bool(x.get('s'))))
         except Exception as e:
             logger.error(f'sardor navbat: {type(e).__name__}')
@@ -5599,15 +5605,14 @@ def _sn_aylan():
             h = _TC_JOY['h']
             if mid:
                 h['kn'] = [y for y in h['kn'] if y is not x]
-                ketma = 0
             else:
                 h['qm']['kanal'] = qm_eski   # eski post turibdi — ko'rinishi o'zgarmasin
                 _sn_xato_qoy(x, xato)
                 h['kn'] = _sn_kes(h['kn'])
-                ketma += 1
-                if ketma >= OMMAVIY_XATO_KETMA_KET:
-                    h['kt'] = 1
-        if mid:
+                h['kt'] = 1   # 6542 (Owner #5608): birinchi xatoda to'xtaydi — tartib buzilmaydi
+        if mid and x.get('u'):
+            logger.info(f"sardor navbat: umumiy post ({len(x['n'])} ta) chiqdi")
+        elif mid:
             logger.info(f"sardor navbat: №{', №'.join(map(str, x['n']))} chiqdi")
             karta_belgila('kanal', [{'num': x['n'], 'post': str(mid)}])
             try:
@@ -5624,7 +5629,9 @@ def sardor_navbat_ishla():
             return
         _SN['ish'] = True
     try:
+        yangi = _sn_bor()   # navbat yurgan bo'lsa ma'lumot hozirgina o'qilgan
         _sn_aylan()
+        _um_yangila(not yangi)
     except Exception as e:
         logger.error(f'sardor navbat: {type(e).__name__}')
     finally:
@@ -5834,7 +5841,7 @@ def _sn_tc_tekshir(h, nums):
 
 def _sn_kanal_tekshir(h, nums):
     """'' — kanal navbatiga qo'ysa bo'ladi (yuborishdan oldin yangi ma'lumot bilan yana tekshiriladi)."""
-    if any(x.get('h') == 'y' and set(x['n']) & set(nums) for x in h['kn']):
+    if any(x.get('h') == 'y' and not x.get('u') and set(x['n']) & set(nums) for x in h['kn']):
         return 'hozir ketyapti'
     elonlar, _ = _sn_elonlar(nums)
     if not _sn_yaroqli(elonlar, True):
@@ -5896,8 +5903,21 @@ def _navbat_tartibla(h, joy, bolim):
     """Navbatda kutayotgan shu bo'lim kartalari — saqlangan tartibda, bo'limlar orasidagi o'rinlar o'zgarmaydi."""
     q = h['tn' if joy == 'tc' else 'kn']
     orin = [i for i, x in enumerate(q) if not x.get('h') and _sn_bolim(joy, x['n'][0]) == bolim]
-    for i, x in zip(orin, sorted((q[i] for i in orin), key=lambda x: _karta_orni(h, joy, bolim, x['n']))):
+    kalit = lambda x: (_um_top(h, x['n']) or {}).get('o', 1e9) if x.get('u') else _karta_orni(h, joy, bolim, x['n'])
+    for i, x in zip(orin, sorted((q[i] for i in orin), key=kalit)):
         q[i] = x
+    if joy != 'tc':
+        _um_keyin(h)
+
+
+def _um_keyin(h):
+    """6542: havolali umumiy post navbatdagi a'zolaridan KEYIN turadi — havolasi tayyor bo'lsin."""
+    q = h['kn']
+    for x in [x for x in q if x.get('u') and not x.get('h') and (_um_top(h, x['n']) or {}).get('t') == 'hav']:
+        oxir = max((i for i, y in enumerate(q) if not y.get('u') and y.get('h') != 'x' and set(y['n']) & set(x['n'])), default=-1)
+        i = next(i for i, y in enumerate(q) if y is x)
+        if oxir > i:
+            q.insert(oxir, q.pop(i))
 
 
 def _sn_kartalar(joy):
@@ -5917,7 +5937,7 @@ def _sn_holati(h, joy, nums, x):
     ish = (h.get('ish') or {}) if joy == 'tc' else {}
     if str(ish.get('num') or '') in {str(n) for n in t}:
         return 'ketyapti'
-    q = next((y for y in h['tn' if joy == 'tc' else 'kn'] if set(y['n']) & t), None)
+    q = next((y for y in h['tn' if joy == 'tc' else 'kn'] if not y.get('u') and set(y['n']) & t), None)
     if q:
         return {'y': 'ketyapti', 'x': 'xato'}.get(q.get('h'), 'navbat')
     return 'chiqqan' if str(x.get('post') or '').strip() or (joy != 'tc' and _sn_post(nums)) else ''
@@ -5937,6 +5957,7 @@ def sardor_royxat(joy):
             b, nom, almashadi = _kanal_bolim(vakil)
             nomlar[b] = nom
         kartalar.append((nums, vakil, x, b, almashadi))
+    umlar = _um_kartalar() if joy != 'tc' else []
     if joy != 'tc':
         nomlar = {**{k: YON_NOM_6519[k] for k in YON_NOM_6519}, **{k: n for k, n, _, _ in AKS_MAVZULAR},
                   AKS_BOSHQA[0]: AKS_BOSHQA[1], **nomlar}
@@ -5956,6 +5977,8 @@ def sardor_royxat(joy):
                 'holat': _sn_holati(h, joy, nums, x), 'oxirgi': oxirgi,
                 **({'qolmadi': True} if tugadi_matni(elon) else {}),
                 'qayta': oxirgi + _tc_qayta_s(h, b) if joy == 'tc' and oxirgi and aylanadi else 0}))
+        for orni, y in umlar:
+            out.append(((orni, len(out)), y))
     tartib = list(nomlar)
     out.sort(key=lambda y: (tartib.index(y[1]['b']) if y[1]['b'] in tartib else len(tartib), y[0]))
     sanoq = {}
@@ -6018,9 +6041,15 @@ def sardor_tartib(joy, bolim, kartalar):
         return {'ok': False, 'xato': 'tartib'}
     if not tashco_yukla():
         return {'ok': False, 'xato': 'holat yuklanmadi'}
-    r = list(dict.fromkeys(n for nums in kartalar for n in nums))
     with _tc_qulf:
-        h, eski = _TC_JOY['h'], _holat_nusxa('tr', 'ay')
+        h, eski = _TC_JOY['h'], _holat_nusxa('tr', 'ay', 'um')
+        r = []
+        for k, nums in enumerate(kartalar):
+            um = _um_top(h, nums) if joy != 'tc' else None
+            if um:   # 6542: umumiy post — o'z o'rni (raqamlari a'zo kartalarniki)
+                um['o'] = len(r) - 0.5 + 0.001 * k
+            else:
+                r += [n for n in nums if n not in r]
         h['tr'][joy][bolim] = r[:1000]
         _navbat_tartibla(h, joy, bolim)
         ay = h['ay']
@@ -6128,8 +6157,16 @@ def sardor_yubor(joy, kartalar, qayta=False):
     with _tc_qulf:
         h = _TC_JOY['h']
         eski, eski_kt = [dict(x) for x in h[kalit]], h['kt']
-        for nums in kartalar:
-            if any(not x.get('h') and set(x['n']) & set(nums) for x in h[kalit] + yangi):
+        umlar = {i: um for i, n in enumerate(kartalar) for um in [_um_top(h, n) if joy != 'tc' else None] if um}
+        for i, nums in sorted(enumerate(kartalar), key=lambda y: y[0] in umlar):   # umumiy post a'zolaridan keyin tekshiriladi
+            if i in umlar:
+                y = {'n': umlar[i]['n'], 'u': 1, 'q': int(umlar[i].get('m') or 0), 'i': i}
+                xato = _um_tekshir(h, umlar[i], [x for x in h[kalit] + yangi if x.get('h') != 'x'], qayta)
+                natija.append((i, {'num': nums, 'xato': xato}))
+                if not xato:
+                    yangi.append(y)
+                continue
+            if any(not x.get('h') and not x.get('u') and set(x['n']) & set(nums) for x in h[kalit] + yangi):
                 xato = 'navbatda turibdi'
             elif sum(1 for x in h[kalit] if not x.get('h')) + len(yangi) >= SARDOR_NAVBAT_MAX:
                 xato = 'navbat to‘la'
@@ -6140,15 +6177,19 @@ def sardor_yubor(joy, kartalar, qayta=False):
                 y['q'], xato = int(_sn_post(nums) or 0), ''   # 0 — posti yo'q (qo'lda o'chirilgan) yoki faqat bir qismida
             if qayta and joy == 'tc' and xato in ('allaqachon chiqqan', 'yaqinda chiqqan'):   # 6310: Owner o'zi qayta bosdi
                 xato = ''
-            natija.append({'num': nums, 'xato': xato})
+            natija.append((i, {'num': nums, 'xato': xato}))
             if not xato:
-                yangi.append(y)
+                yangi.append({**y, 'i': i})
+        natija = [y for _, y in sorted(natija, key=lambda y: y[0])]
+        yangi.sort(key=lambda y: y.pop('i'))   # so'rovdagi tartib
         if yangi:
-            band = {n for x in yangi for n in x['n']}
-            h[kalit] = [x for x in h[kalit] if not (x.get('h') == 'x' and set(x['n']) & band)] + yangi
-            for b in list(h['tr'][joy if joy == 'tc' else 'kanal']):
-                _navbat_tartibla(h, joy, b)   # 6519: qo'shilgani saqlangan tartibdagi o'z o'rniga
-            if joy != 'tc':
+            band = {u: {n for x in yangi if bool(x.get('u')) == u for n in x['n']} for u in (False, True)}
+            h[kalit] = [x for x in h[kalit] if not (x.get('h') == 'x' and set(x['n']) & band[bool(x.get('u'))])] + yangi
+            if joy == 'tc':
+                for b in list(h['tr']['tc']):
+                    _navbat_tartibla(h, joy, b)   # 6519: qo'shilgani saqlangan tartibdagi o'z o'rniga
+            else:   # 6542: kanalga Owner ko'rgan ro'yxat tartibida
+                _um_keyin(h)
                 h['kt'] = 0
     if yangi and not tashco_saqla():
         with _tc_qulf:   # saqlanmagan navbat yuborilmaydi — Owner qayta bosadi
@@ -6257,6 +6298,178 @@ def _sardor_karta_och(joy, guruhlar, bolim=None):
     return '' if bor == {frozenset(g) for g in guruhlar} else 'karta ochilmadi'
 
 
+# ── 6542: umumiy post — bir nechta karta kanalning o'ziga BITTA post; a'zolarning o'z kartasi joyida qoladi ──
+#   h['um']: [{n: [num], t: 'och' (har biri rasmi bilan ochiladi) | 'hav' (har nom — guruh postiga havola), nom, r: [rasm], k, m, ts, hx, o: o'rni}]
+UM_MAX, UM_HAJM = 30, 15000
+
+
+def _um_tozala(v):
+    out = []
+    for x in v if isinstance(v, list) else []:
+        n = _sn_nums(x.get('n') or []) if isinstance(x, dict) else []
+        if len(n) < 2 or x.get('t') not in ('och', 'hav') or any(set(y['n']) == set(n) for y in out):
+            continue
+        y = {'n': n, 't': x['t'], 'nom': str(x.get('nom') or '').strip()[:300],
+             'r': [u for u in x.get('r') or [] if isinstance(u, str) and re.match(r'https://', u) and len(u) < 500][:4]}
+        if str(x.get('m') or '').isdigit() and x.get('k'):
+            y.update(k=str(x['k'])[:60], m=int(x['m']), ts=int(x.get('ts') or 0), hx=str(x.get('hx') or '')[:32])
+        if isinstance(x.get('o'), (int, float)):
+            y['o'] = x['o']
+        out.append(y)
+    return out[:UM_MAX]
+
+
+def _um_top(h, nums):
+    return next((x for x in h.get('um') or [] if set(x['n']) == set(nums)), None)
+
+
+def _um_havola(e, models):
+    """E'lonning guruhdagi (aksessuar bo'lmasa — o'z kanalidagi) posti havolasi yoki ''."""
+    p = [(str(c), m) for _, c, m in kanal_postlar(e)]
+    kd = guruh_kanal_oqi((_ELON_CACHE.get('guruhlar') or {}).get(guruh_idsi(e) or ''))
+    if kd.get('m'):
+        p.insert(0, (str(kd['k']), kd['m']))
+    if elon_turi(e, models) in TOPLAM_TURLAR and aks_guruh():
+        p = [x for x in p if x[0] == str(aks_guruh())]
+    return post_havola(*p[0]) if p else ''
+
+
+def _um_azolar(x):
+    """(azolar, models, {num: havola}, guruhga chiqmagan №lar)"""
+    azolar, models = _kor_azolar(x['n'], {})
+    hav = {_gnum(e): _um_havola(e, models) for e in azolar} if x['t'] == 'hav' else {}
+    return azolar, models, hav, [_gnum(e) for e in azolar if x['t'] == 'hav' and elon_status(e) != 'sold' and not hav[_gnum(e)]]
+
+
+def _um_html(x):
+    azolar, models, hav, _ = _um_azolar(x)
+    if not azolar:
+        return ''
+    g = {**_tc_guruh_sarlavha(azolar, models, ''), 'rasmlar': x.get('r') or []}
+    if x.get('nom'):
+        g['nomUz'] = g['nomRu'] = x['nom']
+    return guruh_post_qur(g, azolar, models, {k: v for k, v in hav.items() if v}, aralash=True, pastki='nom' if x['t'] == 'hav' else 'och')
+
+
+def _um_yubor(nums, eski):
+    """Umumiy post → kanalning o'ziga; yangisi chiqqach eskisi o'chadi. (mid, xato)."""
+    x = _um_top(_TC_JOY['h'], nums)
+    if not x:
+        return None, 'umumiy post topilmadi'
+    if x.get('m') and int(x['m']) != int(eski or 0):
+        return x['m'], ''   # chiqib bo'lgan — takrorlanmaydi
+    azolar, models, _, yoq = _um_azolar(x)
+    if not any(elon_status(e) == 'active' for e in azolar):
+        return None, 'endi faol emas'
+    if yoq:
+        return None, 'guruhga chiqmagan: №' + ', №'.join(map(str, yoq))
+    chat = kanal_tanla('elon', post_yonalish(azolar[0], models))
+    if chat == TEST_CHANNEL:
+        return None, 'asosiy kanal sozlanmagan (test)'
+    html = _um_html(x)
+    mid, xato = send_rich(chat, html)[:2]
+    if not mid:
+        return None, xato
+    oldin = (x.get('k'), x.get('m'), x.get('ts') or 0)
+    x.update(k=str(chat), m=int(mid), ts=int(time.time()), hx=hashlib.md5(html.encode('utf-8')).hexdigest())
+    if oldin[1]:
+        _eski_ochir([(None, oldin[0], oldin[1])], 'umumiy post', oldin[2])
+    return mid, ''
+
+
+def _um_tekshir(h, um, navbat, qayta):
+    """'' — umumiy post navbatga qo'yilsa bo'ladi; a'zosi guruhga chiqqan yoki undan oldin navbatda turgan bo'lishi shart."""
+    if any(x.get('u') and set(x['n']) == set(um['n']) for x in navbat):
+        return 'navbatda turibdi'
+    if sum(1 for x in navbat if not x.get('h')) >= SARDOR_NAVBAT_MAX:
+        return 'navbat to‘la'
+    if um.get('m') and not qayta:
+        return 'allaqachon chiqqan'
+    azolar, _, _, yoq = _um_azolar(um)
+    if not any(elon_status(e) == 'active' for e in azolar):
+        return 'faol emas'
+    kutadi = {n for x in navbat if not x.get('u') for n in x['n']}
+    yoq = [n for n in yoq if int(n) not in kutadi]
+    return 'guruhga chiqmagan: №' + ', №'.join(map(str, yoq)) if yoq else ''
+
+
+def _um_kartalar():
+    """Sardor ro'yxati uchun umumiy postlar: [(o'rni, karta)] — _tc_qulf tashqarisida."""
+    out = []
+    h = _TC_JOY['h']
+    for x in list(h.get('um') or []):
+        azolar, models, _, yoq = _um_azolar(x)
+        if not azolar:
+            continue
+        q = next((y for y in h['kn'] if y.get('u') and set(y['n']) == set(x['n'])), None)
+        out.append((x.get('o', 1e9), {
+            'num': x['n'], 'nomi': x.get('nom') or _tc_guruh_sarlavha(azolar, models, '')['nomUz'], 'b': _kanal_bolim(x['n'][0])[0],
+            'umumiy': x['t'], 'rasm': x.get('r') or [], 'chiqmagan': yoq, 'ozgargan': False, 'almashadi': False, 'pastki': '', 'rasmturi': '',
+            'holat': {'y': 'ketyapti', 'x': 'xato'}.get(q.get('h'), 'navbat') if q else 'chiqqan' if x.get('m') else '',
+            'post': post_havola(x.get('k'), x.get('m')), 'oxirgi': 0, 'qayta': 0}))
+    return out
+
+
+_UM_XATO = {}   # (kanal, post) → tahriri yiqilgan vaqt
+
+
+def _um_yangila(yukla=False, faqat=None):
+    """5-band: guruh posti qayta chiqib raqami (yoki narx / holat) o'zgarsa — umumiy postdagi havola o'rnida yangilanadi."""
+    h = _TC_JOY.get('h') or {}
+    umlar = [x for x in h.get('um') or [] if x.get('m') and (faqat is None or x is faqat)]
+    if not umlar or not _TC_JOY.get('yuklandi') or _TC_JOY.get('iflos') or (yukla and not elon_cache_load()):
+        return not umlar
+    ozg, hammasi = False, True
+    for x in umlar:
+        k = (x['k'], x['m'])
+        if faqat is None and time.time() - _UM_XATO.get(k, 0) < 3600:
+            continue
+        html = _um_html(x)
+        hx = hashlib.md5(html.encode('utf-8')).hexdigest()
+        if not html or hx == x.get('hx'):
+            continue
+        ok, xato = _429_bilan(edit_rich, x['k'], x['m'], html)[:2]
+        if ok:
+            x['hx'], ozg = hx, True
+        else:
+            _UM_XATO[k], hammasi = time.time(), False
+            logger.error(f'umumiy post yangilanmadi: {str(xato)[:80]}')
+    if ozg:
+        tashco_saqla()
+    return hammasi
+
+
+def sardor_umumiy(nums, tur, rasm, nom):
+    """Umumiy postni belgilash / o'zgartirish / olib tashlash — hech narsa yuborilmaydi, chiqqan posti joyida qoladi."""
+    if len(nums) < 2 or len(nums) > 40 or tur not in ('och', 'hav', ''):
+        return {'ok': False, 'xato': 'kamida 2 ta tovar kerak'}
+    if not tashco_yukla() or not kartalar_yukla('kanal', 60):
+        return {'ok': False, 'xato': 'holat yuklanmadi'}
+    if tur and any(not _sn_yaroqli([elon_cache_get(str(n))[0]], True) for n in nums):
+        return {'ok': False, 'xato': 'faol emas'}
+    if tur and any(_karta_num(x) == set(nums) for x in _KARTALAR['kanal']['r']):
+        return {'ok': False, 'xato': 'bular allaqachon bitta kartada'}
+    with _tc_qulf:
+        h, eski = _TC_JOY['h'], _holat_nusxa('um', 'kn')
+        x = _um_top(h, nums)
+        if any(y.get('u') and y.get('h') == 'y' and set(y['n']) == set(nums) for y in h['kn']):
+            return {'ok': False, 'xato': 'hozir ketyapti'}
+        if not tur:
+            h['um'] = [y for y in h['um'] if y is not x]
+            h['kn'] = [y for y in h['kn'] if not (y.get('u') and set(y['n']) == set(nums))]
+        else:
+            if not x and len(h['um']) >= UM_MAX:
+                return {'ok': False, 'xato': f'umumiy post {UM_MAX} tadan oshmaydi'}
+            y = _um_tozala([{**(x or {}), 'n': nums, 't': tur, 'nom': nom, 'r': rasm if isinstance(rasm, list) else []}])[0]
+            yangi = [y if z is x else z for z in h['um']] if x else h['um'] + [y]
+            if len(json.dumps(yangi)) > UM_HAJM:
+                return {'ok': False, 'xato': 'umumiy postlar ko‘p — eskisini olib tashlang'}
+            h['um'] = yangi
+            _um_keyin(h)
+    xato = _sozlama_saqla(eski)
+    return {'ok': not xato, 'xato': xato}
+
+
 def sardor_guruh(joy, guruhlar):
     """#4723: chiqmagan kartalarni birlashtirish / ajratish — faqat varaqda, hech narsa yuborilmaydi.
     guruhlar — yangi bo'linish; tegishli eski kartalarning hamma a'zosi shu yerda bo'lishi shart."""
@@ -6278,7 +6491,9 @@ def sardor_guruh(joy, guruhlar):
         return {'ok': False, 'xato': 'chiqqan karta birlashtirilmaydi'}
     with _tc_qulf:
         h = _TC_JOY['h']
-        band = {int(n) for x in h['tn' if joy == 'tc' else 'kn'] if x.get('h') != 'x' for n in x['n']}
+        if joy != 'tc' and any(_um_top(h, g) for g in guruhlar if len(g) > 1):
+            return {'ok': False, 'xato': 'shu to‘plamda umumiy post bor'}
+        band = {int(n) for x in h['tn' if joy == 'tc' else 'kn'] if x.get('h') != 'x' and not x.get('u') for n in x['n']}
         if joy == 'tc':
             band |= {int(n) for n in (h.get('reja') or {}) if str(n).isdigit()}
             ish = str((h.get('ish') or {}).get('num') or '')
@@ -6358,6 +6573,13 @@ def sardor_amal(d):
         return sardor_sozlama(d.get('yoz'))
     if amal == 'belgi' and nums:
         return tashco_belgi(nums[0], str(d.get('bolim') or ''))
+    if amal == 'umumiy' and nums and joy == 'kanal':   # 6542
+        return sardor_umumiy(nums, str(d.get('tur') or ''), d.get('rasm'), str(d.get('nom') or ''))
+    um = _um_top(_TC_JOY.get('h') or {}, nums) if amal in ('korinish', 'yangila') and joy == 'kanal' and len(nums) > 1 and tashco_yukla() else None
+    if um and amal == 'korinish':
+        return {'ok': True, 'html': _um_html(um), 'error': '', 'azo': um['n'], 'shablon': []}
+    if um:
+        return {'ok': _um_yangila(True, um)}
     if amal == 'korinish' and nums:
         return dict(kanal_kor(str(nums[0]), joy=joy, karta=nums), ok=True)
     if amal == 'yangila' and nums:
@@ -10926,7 +11148,7 @@ def _tc_sukut():
             'b': {k: {'on': 1, 'n': 0} for k in TASHCO_NOM},
             'log': {}, 'oxirgi': [], 'klon': {}, 'kunlik': {}, 'sinov': {}, 'ish': {}, 'w': {},
             'rk': TASHCO_REJA_KUN, 'reja': {}, 'tg': {}, 'np': {},   # 6530: nusxa guruhdagi postlar — _tc_nusxa
-            'kn': [], 'tn': [], 'kt': 0, 'kw': [],   # 4909: Sardor sayti navbati (kanal / TashComp)
+            'um': [], 'kn': [], 'tn': [], 'kt': 0, 'kw': [],   # 4909: Sardor sayti navbati (kanal / TashComp)
             # 6519: karta tartibi {joy: {bo'lim: [num]}}, qo'lda bo'lim {joy: {num: kalit}}, posti pastki qismi {joy: {num: och|nom}},
             #   necha kunda qayta, ikki post orasi (daqiqa), aksessuar o'zi chiqishi (y — yoqilgan, n — kuniga)
             'v': 2, 'tr': {'tc': {}, 'kanal': {}}, 'bo': {'tc': {}, 'kanal': {}}, 'pk': {'tc': {}, 'kanal': {}}, 'rt': {'tc': {}, 'kanal': {}}, 'qm': {'tc': {}, 'kanal': {}},
@@ -11008,6 +11230,7 @@ def _tc_tozala(h):
                      if str(n).isdigit() and isinstance(r, dict) and isinstance(r.get('t'), (int, float)) and r.get('k') in TASHCO_NOM}
     s['np'] = _tc_np_tozala(h.get('np'))
     s['kn'], s['tn'] = _sn_tozala(h.get('kn')), _sn_tozala(h.get('tn'))   # 4909
+    s['um'] = _um_tozala(h.get('um'))   # 6542
     s['kt'] = 1 if h.get('kt') else 0
     _tc_tozala_6519(s, h)
     ay = h.get('ay')
@@ -11681,10 +11904,12 @@ def tashco_tick():
 
 async def tashco_loop():
     await asyncio.sleep(45)
+    um_vaqt = 0
     while True:
         try:
             await blok(tashco_tick)
-            if _sn_bor():
+            um_vaqt += 1
+            if _sn_bor() or (um_vaqt % 10 == 0 and (_TC_JOY.get('h') or {}).get('um')):   # 6542: umumiy post havolasi — 10 daqiqada bir
                 _fonda(sardor_navbat_ishla)   # 4909
         except Exception as e:
             logger.error(f'tashco_loop: {type(e).__name__}: {_maxfiy(e)}')
